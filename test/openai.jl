@@ -33,7 +33,7 @@ using OrderedCollections
         tool_call = FlootyStreams.OpenAIToolCall(
             "call_123",
             "function",
-            FlootyStreams.OpenAIFunction("test_func", "A test function", OrderedCollections.OrderedDict())
+            FlootyStreams.OpenAIFunction("test_func", "A test function", OrderedCollections.OrderedDict{String,Any}())
         )
         msg2 = FlootyStreams.OpenAIMessage(
             role="assistant",
@@ -158,7 +158,7 @@ end
     tool_call = FlootyStreams.OpenAIToolCall(
         "call_123",
         "function",
-        FlootyStreams.OpenAIFunction("test", "desc", OrderedCollections.OrderedDict())
+        FlootyStreams.OpenAIFunction("test", "desc", OrderedCollections.OrderedDict{String,Any}())
     )
     json_str2 = JSON3.write(tool_call)
     @test contains(String(json_str2), "call_123")

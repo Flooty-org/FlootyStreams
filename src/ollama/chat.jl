@@ -2,9 +2,16 @@ using HTTP
 using JSON3
 
 # Helper function to handle HTTP requests
+function _request_headers(provider::OllamaProvider)
+    headers = ["Content-Type" => "application/json"]
+    key = provider.api_key
+    key === nothing || push!(headers, "Authorization" => "Bearer $(key)")
+    return headers
+end
+
 function _request(provider::OllamaProvider, method::String, endpoint::String, body=nothing; stream::Bool=false)
     url = string(provider.baseURL, endpoint)
-    headers = ["Content-Type" => "application/json"]
+    headers = _request_headers(provider)
     
     try
         if stream
@@ -15,14 +22,27 @@ function _request(provider::OllamaProvider, method::String, endpoint::String, bo
                           readtimeout=provider.timeout) do jsonstream
                     write(jsonstream, JSON3.write(body))
                     closewrite(jsonstream)
-                    r = startread(jsonstream)
-                    while !eof(jsonstream)
-                        a = readavailable(jsonstream)
-                        c = JSON3.read(a)
-                        put!(channel, c)  # Use synchronous put! instead of @async
-                        if c.done == true
-                            break
+                    startread(jsonstream)
+                    # Ollama streams newline-delimited JSON. `readavailable`
+                    # returns arbitrary byte boundaries, so buffer until a
+                    # complete line is available instead of parsing each read.
+                    pending = UInt8[]
+                    done = false
+                    while !eof(jsonstream) && !done
+                        append!(pending, readavailable(jsonstream))
+                        while !done
+                            idx = findfirst(==(UInt8('\n')), pending)
+                            idx === nothing && break
+                            line = String(pending[1:(idx - 1)])
+                            deleteat!(pending, 1:idx)
+                            isempty(strip(line)) && continue
+                            c = JSON3.read(line)
+                            put!(channel, c)  # Use synchronous put! instead of @async
+                            done = c.done == true
                         end
+                    end
+                    if !done && !isempty(strip(String(pending)))
+                        put!(channel, JSON3.read(String(pending)))
                     end
                 end
             end

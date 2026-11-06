@@ -65,6 +65,8 @@ FlootyAbstract.create_provider_instance(::Val{:openai}; config::Dict{Symbol, Any
 
 FlootyAbstract.provider_name(provider::OpenAIProvider) = :openai
 
+FlootyAbstract.list_provider_models(provider::OpenAIProvider) = list(provider)
+
 function FlootyAbstract.list_provider_models(::Val{:openai}, config::Dict{Symbol,Any})
     baseURL = get(config, :baseURL, "https://api.openai.com/v1")
     apiKey = get(config, :apiKey, "")

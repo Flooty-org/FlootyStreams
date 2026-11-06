@@ -20,7 +20,10 @@ mutable struct FlootyComputeProvider <: AbstractLLMProvider
     enableRelay::Bool
     enableMdns::Bool
     keyFile::Union{String,Nothing}
+    membership_secret::Union{String,Nothing}
     apiUrl::Union{String,Nothing}
+    local_api_url::Union{String,Nothing}
+    model_names::Vector{String}
     nodeId::String
     wrapped::Union{AbstractLLMProvider,Nothing}
     model_providers::Dict{String,String}
@@ -35,11 +38,15 @@ mutable struct FlootyComputeProvider <: AbstractLLMProvider
         enableRelay::Bool=true,
         enableMdns::Bool=true,
         keyFile::Union{String,Nothing}=nothing,
+        membership_secret::Union{String,Nothing}=nothing,
         apiUrl::Union{String,Nothing}=nothing,
-        wrapped::Union{AbstractLLMProvider,Nothing}=nothing,
+        local_api_url::Union{String,Nothing}=nothing,
+        model_names::Vector{String}=String[],
+        wrapped::Union{AbstractLLMProvider,Nothing}=nothing
     )
         new(false, bootstrap_node, bootstrap_peers, p2pPort, apiPort, discoveryTopic,
-            enableRelay, enableMdns, keyFile, apiUrl, "",
+            enableRelay, enableMdns, keyFile, membership_secret, apiUrl,
+            local_api_url, String[String(m) for m in model_names], "",
             wrapped, Dict{String,String}(), Dict{String,String}())
     end
 end

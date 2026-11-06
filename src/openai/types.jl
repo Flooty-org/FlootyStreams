@@ -42,7 +42,12 @@ mutable struct OpenAIFunction <: AbstractProviderObject
     arguments::Union{String,Nothing}
 end
 
-OpenAIFunction(name::String, desc::Union{String,Nothing}, params::Union{OrderedDict{String,Any},Nothing}) = OpenAIFunction(name, desc, params, nothing)
+function OpenAIFunction(name::String, desc::Union{String,Nothing},
+                        params::Union{AbstractDict,Nothing})
+    converted = params === nothing ? nothing :
+                OrderedDict{String,Any}(String(k) => v for (k, v) in params)
+    return OpenAIFunction(name, desc, converted, nothing)
+end
 
 StructTypes.StructType(::Type{OpenAIFunction}) = StructTypes.Struct()
 StructTypes.omitempties(::Type{OpenAIFunction}) = (:description, :parameters, :arguments)

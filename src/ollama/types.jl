@@ -10,9 +10,12 @@ using FlootyAbstract: AbstractProviderObject, AbstractAttachment, AbstractLLMPro
 mutable struct OllamaProvider <: AbstractLLMProvider
     baseURL::String
     timeout::Int64
+    api_key::Union{String,Nothing}
 
-    function OllamaProvider(; baseURL::String="http://localhost:11434", timeout::Int64=120)
-        new(rstrip(baseURL, '/'), timeout)
+    function OllamaProvider(; baseURL::String="http://localhost:11434", timeout::Int64=120,
+                            apiKey::Union{AbstractString,Nothing}=nothing)
+        key = apiKey === nothing ? nothing : String(strip(apiKey))
+        new(rstrip(baseURL, '/'), timeout, (key === nothing || isempty(key)) ? nothing : key)
     end
 end
 
@@ -82,11 +85,19 @@ StructTypes.names(::Type{OllamaToolCall}) = ((:function_, :function),)
                 Dict{String,Any}("raw" => args)
             end
         end
+        args_dict = try
+            args isa AbstractDict ?
+                Dict{String,Any}(String(k) => v for (k, v) in pairs(args)) :
+                Dict{String,Any}()
+        catch
+            Dict{String,Any}()
+        end
         id = get(data, "id", nothing)
         if id === nothing
             id = get(func_data, "id", nothing)
         end
-        new(OllamaToolCallFunction(name, args), id)
+        OllamaToolCall(OllamaToolCallFunction(String(name), args_dict),
+                       id === nothing ? nothing : String(id))
     end
 
 FlootyAbstract.call_name(call::OllamaToolCall) = call.function_.name

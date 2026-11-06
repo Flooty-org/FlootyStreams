@@ -2,6 +2,10 @@
     flootycompute/interface.jl
 
 FlootyAbstract provider implementation backed by FlootyCompute (Rust/iroh).
+
+FlootyCompute is a transport. This provider speaks the peer's native inference
+shape (OpenAI chat completions) so messages, tools, format, and options survive
+the hop. It never assumes the peer is running Ollama.
 """
 
 import FlootyCompute
@@ -25,6 +29,7 @@ function FlootyStreams.start_provider(p::FlootyComputeProvider)
             models=models,
             bootstrapPeers=p.bootstrap_peers,
             keyFile=p.keyFile,
+            membershipSecret=p.membership_secret,
             enableRelay=p.enableRelay,
             discoveryTopic=p.discoveryTopic,
             enableMdns=p.enableMdns,
@@ -45,21 +50,24 @@ function FlootyStreams.start_provider(p::FlootyComputeProvider)
     catch
         ""
     end
-    # Start the local HTTP inference service so peers can reach our models.
-    # handle_inference POSTs to apiUrl; without this the serving side is dead.
-    if p.apiPort > 0
+
+    # A node that serves models must point the transport at a real local
+    # inference endpoint. There is deliberately no Ollama fallback: if the
+    # caller did not configure an endpoint, the node advertises no models.
+    if !isempty(strip(something(p.local_api_url, "")))
+        p.apiUrl = String(p.local_api_url)
         try
-            FlootyCompute.startApiService(p.apiPort; handler=FlootyCompute.ollamaHandler)
-            p.apiUrl = "http://127.0.0.1:$(p.apiPort)/inference"
             FlootyCompute.setApiUrl(p.apiUrl)
-            @info "[FlootyCompute] inference API up" url=p.apiUrl
+            @info "[FlootyCompute] inference forwarding configured" url=p.apiUrl
         catch e
-            @warn "[FlootyCompute] could not start inference API service" exception=e
+            @warn "[FlootyCompute] setApiUrl failed" exception=e
         end
+    else
+        p.apiUrl = nothing
     end
 
     GLOBAL_FLOOTYCOMPUTE_PROVIDER[] = p
-    @info "[FlootyCompute] node started" nodeId=p.nodeId p2pPort=p.p2pPort apiPort=p.apiPort
+    @info "[FlootyCompute] node started" nodeId=p.nodeId p2pPort=p.p2pPort
     return true
 end
 
@@ -81,6 +89,7 @@ function FlootyAbstract.provider_name(::FlootyComputeProvider)
 end
 
 function FlootyAbstract.set_inference_api_url(p::FlootyComputeProvider, url::String)
+    p.local_api_url = url
     p.apiUrl = url
     p.nodeRunning || return 0
     try
@@ -130,179 +139,318 @@ function find_peer_with_model(peers, model::String)
     return nothing
 end
 
-# ─── Chat ──────────────────────────────────────────────────────────────
-
-function FlootyAbstract.chat(
-    p::FlootyComputeProvider,
-    agent::FlootyAbstract.AbstractAgent,
-    messages::Vector{<:FlootyAbstract.AbstractMessage};
-    tools::Vector{<:FlootyAbstract.AbstractTool}=FlootyAbstract.AbstractTool[],
-    stream::Bool=false,
-)
-    p.nodeRunning || FlootyStreams.start_provider(p)
-
-    model = agent.model
-    @info "[FlootyCompute] chat" model=model
-
-    peers = discover_peers(p)
-    if isempty(peers)
-        return _kc_error("No FlootyCompute peers available")
+function _split_peer_model(model::AbstractString)
+    value = String(model)
+    for prefix in ("p2p:", "compute:", "flootycompute:")
+        startswith(value, prefix) || continue
+        rest = value[(length(prefix) + 1):end]
+        slash = findfirst('/', rest)
+        slash === nothing && return nothing, rest
+        return rest[1:(slash - 1)], rest[(slash + 1):end]
     end
-
-    # Prefer peers advertising the model, but fall back to any peer: a peer may
-    # have pulled the model after we last refreshed its ServiceInfo.
-    candidates = [q for q in peers if model in q.models]
-    isempty(candidates) && (candidates = peers)
-
-    prompt = _messages_to_prompt(messages)
-    last_err = "no peers tried"
-    for peer in candidates
-        raw = try
-            FlootyCompute.sendInferenceRequest(peer.peer_id, model, prompt)
-        catch e
-            last_err = string(e)
-            @warn "[FlootyCompute] peer failed, trying next" peer=peer.peer_id error=last_err
-            continue
-        end
-        resp = _parse_inference_response(raw)
-        # A peer-side error is worth retrying elsewhere.
-        if occursin("Error: ", string(FlootyAbstract.content(resp.message)))
-            last_err = string(FlootyAbstract.content(resp.message))
-            continue
-        end
-        return resp
-    end
-
-    return _kc_error("All peers failed for model $model: $last_err")
+    return nothing, value
 end
 
-# ─── Helpers ───────────────────────────────────────────────────────────
+function _select_peer(p::FlootyComputeProvider, model::AbstractString)
+    peer_id, remote_model = _split_peer_model(model)
+    peers = discover_peers(p)
+    if peer_id !== nothing
+        for peer in peers
+            peer.peer_id == peer_id && return peer, remote_model
+        end
+        return nothing, remote_model
+    end
+    candidates = [q for q in peers if remote_model in q.models]
+    isempty(candidates) && (candidates = peers)
+    isempty(candidates) && return nothing, remote_model
+    return candidates[1], remote_model
+end
 
-function _kc_error(msg::String)
+# ─── Wire format ───────────────────────────────────────────────────────
+
+function _openai_tool_call(call)
+    name = try
+        FlootyAbstract.call_name(call)
+    catch
+        "unknown"
+    end
+    args = try
+        FlootyAbstract.call_arguments(call)
+    catch
+        Dict{String,Any}()
+    end
+    args_json = args isa AbstractString ? String(args) : JSON3.write(args)
+    id = try
+        FlootyAbstract.call_id(call)
+    catch
+        nothing
+    end
+    d = Dict{String,Any}(
+        "type" => "function",
+        "function" => Dict{String,Any}("name" => String(name), "arguments" => args_json),
+    )
+    id === nothing || (d["id"] = String(id))
+    return d
+end
+
+function _openai_message(m)
+    d = Dict{String,Any}(
+        "role" => String(FlootyAbstract.role(m)),
+        "content" => something(FlootyAbstract.content(m), ""),
+    )
+    if m isa OllamaMessage && m.thinking !== nothing && !isempty(strip(m.thinking))
+        d["reasoning_content"] = String(m.thinking)
+    end
+    tcs = FlootyAbstract.tool_calls(m)
+    if tcs !== nothing && !isempty(tcs)
+        d["tool_calls"] = [_openai_tool_call(tc) for tc in tcs]
+    end
+    if m isa OllamaMessage
+        m.tool_name === nothing || (d["tool_name"] = m.tool_name)
+        m.tool_call_id === nothing || (d["tool_call_id"] = m.tool_call_id)
+    end
+    return d
+end
+
+function _openai_tool(tool)
+    params = try
+        FlootyAbstract.tool_parameters(tool)
+    catch
+        nothing
+    end
+    schema = if params isa Vector{FlootyBase.ToolParameter}
+        FlootyStreams.tool_parameters_to_dict(params)
+    elseif params isa AbstractDict
+        params
+    else
+        Dict{String,Any}("type" => "object", "properties" => Dict{String,Any}(), "required" => String[])
+    end
+    return Dict{String,Any}(
+        "type" => "function",
+        "function" => Dict{String,Any}(
+            "name" => String(FlootyAbstract.tool_name(tool)),
+            "description" => String(FlootyAbstract.tool_description(tool)),
+            "parameters" => schema,
+        ),
+    )
+end
+
+function _openai_payload(model::AbstractString, messages;
+                        stream::Bool=false, format=nothing, options=nothing, tools=nothing)
+    payload = Dict{String,Any}(
+        "model" => String(model),
+        "messages" => [_openai_message(m) for m in messages],
+        # The transport is a single request/response round-trip. Streaming is
+        # synthesized locally by the provider so callers still get a channel.
+        "stream" => false,
+    )
+    if options !== nothing
+        for (k, v) in options
+            key = String(k) == "num_predict" ? "max_tokens" : String(k)
+            payload[key] = v
+        end
+    end
+    if format !== nothing
+        if format == "json"
+            payload["response_format"] = Dict("type" => "json_object")
+        elseif format isa AbstractDict
+            payload["response_format"] = Dict("type" => "json_schema", "json_schema" => format)
+        end
+    end
+    if tools !== nothing && !isempty(tools)
+        payload["tools"] = [_openai_tool(t) for t in tools]
+    end
+    return payload
+end
+
+# ─── Response parsing ──────────────────────────────────────────────────
+
+function _error_response(msg::AbstractString)
     return ChatResponse(
         OllamaMessage(role="assistant", content="Error: $msg"),
         nothing, nothing, true, nothing, nothing, nothing, nothing, nothing,
     )
 end
 
-function _messages_to_prompt(messages)
-    parts = String[]
-    for m in messages
-        r = try
-            FlootyAbstract.role(m)
-        catch
-            "user"
-        end
-        c = try
-            FlootyAbstract.content(m)
-        catch
-            ""
-        end
-        push!(parts, "$r: $c")
+function _plain_value(value)
+    if value isa AbstractDict
+        return Dict{String,Any}(String(k) => _plain_value(v) for (k, v) in pairs(value))
+    elseif value isa AbstractVector
+        return [_plain_value(v) for v in value]
+    else
+        return value
     end
-    return join(parts, "\n")
+end
+
+function _ollama_tool_calls(raw)
+    raw === nothing && return nothing
+    calls = OllamaToolCall[]
+    for call in raw
+        data = _plain_value(call)
+        push!(calls, OllamaToolCall(data))
+    end
+    return isempty(calls) ? nothing : calls
 end
 
 function _parse_inference_response(raw::AbstractString)
-    startswith(raw, "Error: ") && return _kc_error(strip(raw[8:end]))
+    text = strip(String(raw))
+    startswith(text, "Error: ") && return _error_response(strip(text[8:end]))
     data = try
-        JSON3.read(raw)
+        JSON3.read(text)
     catch e
-        return _kc_error("Could not parse FlootyCompute response: $e")
+        return _error_response("Could not parse FlootyCompute response: $e")
     end
 
-    # Peer-side error payload: {"status":"error","message":"..."}
     status = get(data, :status, nothing)
     if status !== nothing && String(status) == "error"
-        return _kc_error(String(get(data, :message, "unknown peer error")))
+        return _error_response(String(get(data, :message, "unknown peer error")))
     end
 
+    # OpenAI chat completions: {"choices":[{"message":{...}}]}
+    choices = get(data, :choices, nothing)
+    if choices !== nothing && !isempty(choices)
+        choice = choices[1]
+        msg = get(choice, :message, nothing)
+        msg === nothing && return _error_response("peer returned no message")
+        content = get(msg, :content, nothing)
+        thinking = get(msg, :reasoning_content, get(msg, :reasoning, get(msg, :thinking, nothing)))
+        calls = _ollama_tool_calls(get(msg, :tool_calls, nothing))
+        usage = get(data, :usage, nothing)
+        return ChatResponse(
+            OllamaMessage(
+                role=String(get(msg, :role, "assistant")),
+                content=content === nothing ? "" : String(content),
+                thinking=thinking === nothing ? nothing : String(thinking),
+                tool_calls=calls,
+            ),
+            get(data, :model, nothing),
+            nothing, true, nothing, nothing,
+            usage === nothing ? nothing : get(usage, :prompt_tokens, nothing),
+            usage === nothing ? nothing : get(usage, :completion_tokens, nothing),
+            nothing,
+        )
+    end
+
+    # Ollama chat: {"message":{"content":...}}
     msg = get(data, :message, nothing)
     if msg isa AbstractDict
+        calls = _ollama_tool_calls(get(msg, :tool_calls, nothing))
+        thinking = get(msg, :thinking, nothing)
         return ChatResponse(
-            OllamaMessage(role="assistant", content=String(get(msg, :content, ""))),
+            OllamaMessage(
+                role=String(get(msg, :role, "assistant")),
+                content=String(get(msg, :content, "")),
+                thinking=thinking === nothing ? nothing : String(thinking),
+                tool_calls=calls,
+            ),
             get(data, :model, nothing),
-            nothing, true, nothing, nothing, nothing, nothing, nothing,
+            nothing, true, nothing, nothing,
+            get(data, :prompt_eval_count, nothing),
+            get(data, :eval_count, nothing),
+            nothing,
         )
     end
 
     content = get(data, :content, nothing)
-    content === nothing && (content = get(data, :response, raw))
+    content === nothing && (content = get(data, :response, text))
     return ChatResponse(
         OllamaMessage(role="assistant", content=String(content)),
         nothing, nothing, true, nothing, nothing, nothing, nothing, nothing,
     )
 end
 
-# ─── Local models ──────────────────────────────────────────────────────
+# ─── Chat ──────────────────────────────────────────────────────────────
 
-function _local_model_names(p::FlootyComputeProvider)
-    # Prefer the wrapped provider when present (serving side).
-    if p.wrapped !== nothing
-        try
-            return String[FlootyAbstract.model_name(m) for m in FlootyAbstract.list_provider_models(p.wrapped)]
-        catch e
-            @warn "[FlootyCompute] could not list wrapped models" exception=e
-        end
+function _compute_chat(p::FlootyComputeProvider, model::AbstractString, messages;
+                       stream::Bool=false, format=nothing, options=nothing, tools=nothing)
+    p.nodeRunning || FlootyStreams.start_provider(p)
+    peer, remote_model = _select_peer(p, model)
+    if peer === nothing
+        resp = _error_response("No FlootyCompute peer available for model $model")
+        return stream ? _single_chunk(resp) : resp
     end
-    # Otherwise advertise whatever the local Ollama has, so peers can route to us.
-    try
-        return FlootyCompute.getOllamaModels()
+
+    payload = _openai_payload(remote_model, messages;
+                              stream=false, format=format, options=options, tools=tools)
+    raw = try
+        FlootyCompute.sendInferenceJson(peer.peer_id, JSON3.write(payload))
     catch e
-        @warn "[FlootyCompute] could not query local Ollama" exception=e
-        return String[]
+        resp = _error_response("FlootyCompute request failed: $e")
+        return stream ? _single_chunk(resp) : resp
+    end
+    resp = _parse_inference_response(raw)
+    return stream ? _single_chunk(resp) : resp
+end
+
+function _single_chunk(resp::ChatResponse)
+    return Channel{ChatResponse}(1) do ch
+        put!(ch, resp)
     end
 end
 
-function FlootyAbstract.chat_stream(
-    p::FlootyComputeProvider,
-    model::String,
-    messages::Vector{<:FlootyAbstract.AbstractMessage},
-    stream::Bool=false,
-    format=nothing,
-    options=nothing,
-    tools=nothing,
-)
-    p.nodeRunning || FlootyStreams.start_provider(p)
+function FlootyAbstract.create_stream(p::FlootyComputeProvider, model::String,
+                                      messages::Vector{<:FlootyAbstract.AbstractMessage},
+                                      stream::Bool=false, format=nothing,
+                                      options=nothing, tools=nothing)
+    return _compute_chat(p, model, messages; stream=stream, format=format,
+                         options=options, tools=tools)
+end
 
-    peers = discover_peers(p)
-    isempty(peers) && return _kc_error("No FlootyCompute peers available")
+function FlootyAbstract.chat_stream(p::FlootyComputeProvider, model::String,
+                                    messages::Vector{<:FlootyAbstract.AbstractMessage},
+                                    stream::Bool=false, format=nothing,
+                                    options=nothing, tools=nothing)
+    return _compute_chat(p, model, messages; stream=stream, format=format,
+                         options=options, tools=tools)
+end
 
-    peer = find_peer_with_model(peers, model)
-    peer === nothing && return _kc_error("No peer found for model: $model")
+function FlootyStreams.chat(p::FlootyComputeProvider,
+                            messages::Vector{OllamaMessage}, model::String,
+                            stream::Bool=false,
+                            format::Union{Nothing,String,OrderedDict}=nothing,
+                            options::Union{Nothing,Dict{String,Any}}=nothing,
+                            tools::Union{Vector{OllamaTool},Nothing}=nothing)
+    return _compute_chat(p, model, messages; stream=stream, format=format,
+                         options=options, tools=tools)
+end
 
-    raw = try
-        FlootyCompute.sendInferenceRequest(peer.peer_id, model, _messages_to_prompt(messages))
+function FlootyAbstract.chat(p::FlootyComputeProvider,
+                             agent::FlootyAbstract.AbstractAgent,
+                             messages::Vector{<:FlootyAbstract.AbstractMessage};
+                             tools::Vector{<:FlootyAbstract.AbstractTool}=FlootyAbstract.AbstractTool[],
+                             stream::Bool=false)
+    return _compute_chat(p, agent.model, messages; stream=stream,
+                         tools=isempty(tools) ? nothing : tools)
+end
+
+# ─── Local models ──────────────────────────────────────────────────────
+
+function _local_model_names(p::FlootyComputeProvider)
+    # A node can only advertise models it can actually serve. Serving requires
+    # a configured local inference endpoint; there is no implicit Ollama.
+    isempty(strip(something(p.local_api_url, ""))) && return String[]
+    isempty(p.model_names) || return Base.copy(p.model_names)
+    p.wrapped === nothing && return String[]
+    try
+        return String[FlootyAbstract.model_name(m) for m in FlootyAbstract.list_provider_models(p.wrapped)]
     catch e
-        return _kc_error("FlootyCompute request failed: $e")
+        @warn "[FlootyCompute] could not list wrapped models" exception=e
+        return String[]
     end
-
-    return _parse_inference_response(raw)
 end
 
 function FlootyAbstract.list_provider_models(p::FlootyComputeProvider)
     models = FlootyComputeModel[]
     seen = Set{String}()
 
-    local_caps = try
-        FlootyCompute.getOllamaModelCapabilities()
-    catch
-        Dict{String, Vector{Symbol}}()
-    end
-
-    prov = try
-        p.wrapped === nothing ? "ollama" : string(FlootyAbstract.provider_name(p.wrapped))
-    catch
-        "ollama"
-    end
     for name in _local_model_names(p)
         name in seen && continue
         push!(seen, name)
         push!(models, FlootyComputeModel(
             name = name,
-            original_provider = prov,
+            original_provider = p.wrapped === nothing ? "flootycompute" :
+                                string(FlootyAbstract.provider_name(p.wrapped)),
             peer_id = p.nodeId,
-            capabilities = get(local_caps, name, Symbol[]),
         ))
     end
 
@@ -322,8 +470,8 @@ function FlootyAbstract.list_provider_models(p::FlootyComputeProvider)
 end
 
 function FlootyAbstract.build_tool(tool::FlootyAbstract.AbstractTool, p::FlootyComputeProvider; model=nothing, kwargs...)
-    p.wrapped === nothing && return tool
-    return FlootyAbstract.build_tool(tool, p.wrapped; model=model, kwargs...)
+    p.wrapped !== nothing && return FlootyAbstract.build_tool(tool, p.wrapped; model=model, kwargs...)
+    return FlootyAbstract.build_tool(tool, OllamaProvider(); model=model, kwargs...)
 end
 
 function FlootyAbstract.create_provider_instance(::Val{:flootycompute}; config::Dict{Symbol,Any}=Dict{Symbol,Any}())
@@ -339,6 +487,10 @@ function FlootyAbstract.create_provider_instance(::Val{:flootycompute}; config::
         enableRelay = get(config, :enable_relay, true),
         enableMdns = get(config, :enable_mdns, true),
         keyFile = get(config, :key_file, nothing),
+        membership_secret = get(config, :membership_secret,
+                                get(config, :membershipSecret, nothing)),
+        local_api_url = get(config, :local_api_url, get(config, :api_url, nothing)),
+        model_names = String[String(m) for m in get(config, :model_names, String[])],
         wrapped = get(config, :wrapped, get(config, :local_provider, nothing)),
     )
 end
@@ -353,56 +505,10 @@ between hosts, whereas a ticket dial works through relays.
 function add_peer(p::FlootyComputeProvider, ticket::String; attempts::Int=3)
     p.nodeRunning || FlootyStreams.start_provider(p)
     # The verify handshake can lose a race with the peer still coming online,
-    # so retry a few times before reporting failure.
+    # so retry a few times before reporting success.
     for i in 1:attempts
         FlootyCompute.addPeer(ticket) == 0 && return true
         i < attempts && sleep(2)
     end
     return false
-end
-function _kc_stream_or_error(stream::Bool, msg::String)
-    resp = _kc_error(msg)
-    if stream
-        return Channel{ChatResponse}(1) do ch
-            put!(ch, resp)
-        end
-    end
-    return resp
-end
-function FlootyStreams.chat(
-    p::FlootyComputeProvider,
-    messages::Vector{OllamaMessage},
-    model::String,
-    stream::Bool=false,
-    format::Union{Nothing,String,OrderedDict}=nothing,
-    options::Union{Nothing,Dict{String,Any}}=nothing,
-    tools::Union{Vector{OllamaTool},Nothing}=nothing,
-)
-    p.nodeRunning || FlootyStreams.start_provider(p)
-
-    peers = discover_peers(p)
-    if isempty(peers)
-        return _kc_stream_or_error(stream, "No FlootyCompute peers available")
-    end
-
-    candidates = [q for q in peers if model in q.models]
-    isempty(candidates) && (candidates = peers)
-
-    prompt = _messages_to_prompt(messages)
-    last_err = "no peers tried"
-    for peer in candidates
-        raw = try
-            FlootyCompute.sendInferenceRequest(peer.peer_id, model, prompt)
-        catch e
-            last_err = string(e)
-            continue
-        end
-        resp = _parse_inference_response(raw)
-        if occursin("Error: ", string(FlootyAbstract.content(resp.message)))
-            last_err = string(FlootyAbstract.content(resp.message))
-            continue
-        end
-        return resp
-    end
-    return _kc_stream_or_error(stream, "All peers failed for model $model: $last_err")
 end

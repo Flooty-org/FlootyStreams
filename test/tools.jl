@@ -1,86 +1,57 @@
 using Test
 using FlootyStreams
-using FlootyAbstract: AbstractTool, tool_name, tool_description, tool_parameters, call_name, call_arguments
+using FlootyAbstract: AbstractTool, tool_name, tool_description, tool_parameters,
+                     call_name, call_arguments, build_tool
+using FlootyBase: pwd_tool, ls_tool, read_tool, write_tool
 using JSON3
-using OrderedCollections
 
-# Create test directory and file
 test_dir = mktempdir()
 test_file = joinpath(test_dir, "sample.md")
+write(test_file, "# Sample\n\nline 2\nline 3\n")
 
-sample_content = """
-# Sample Markdown File
-
-This is a test file for tool operations.
-
-## Section 1
-Line 1 of section 1
-Line 2 of section 1
-
-## Section 2
-Line 1 of section 2
-Line 2 of section 2
-
-## Conclusion
-Final line
-"""
-
-write(test_file, sample_content)
+param(tool, name) = only(filter(p -> p.name == name, tool_parameters(tool)))
 
 @testset "Tool Definitions" begin
     @testset "pwd_tool" begin
         tool = pwd_tool()
         @test tool isa AbstractTool
         @test tool_name(tool) == "pwd"
-
-        json = JSON3.write(tool)
-        parsed = JSON3.read(json)
-        @test parsed.type == "function"
-        @test parsed.function.name == "pwd"
-        @test parsed.function.parameters.required == []
+        @test isempty(tool_parameters(tool))
     end
 
     @testset "ls_tool" begin
         tool = ls_tool()
         @test tool_name(tool) == "ls"
-
-        params = tool_parameters(tool)
-        @test params["type"] == "object"
-        @test "path" in keys(params["properties"])
-        @test params["required"] == []
+        path = param(tool, "path")
+        @test path.param_type == "string"
+        @test !path.required
+        @test path.default == "."
     end
 
     @testset "read_tool" begin
         tool = read_tool()
         @test tool_name(tool) == "read"
-
-        params = tool_parameters(tool)
-        props = params["properties"]
-        @test "path" in keys(props)
-        @test "start_line" in keys(props)
-        @test "end_line" in keys(props)
-        @test params["required"] == ["path"]
+        @test param(tool, "path").required
+        @test !param(tool, "start_line").required
+        @test !param(tool, "end_line").required
     end
 
     @testset "write_tool" begin
         tool = write_tool()
         @test tool_name(tool) == "write"
-
-        params = tool_parameters(tool)
-        props = params["properties"]
-        @test "path" in keys(props)
-        @test "content" in keys(props)
-        @test "start_line" in keys(props)
-        @test "end_line" in keys(props)
-        @test params["required"] == ["path", "content"]
+        @test param(tool, "path").required
+        @test param(tool, "content").required
+        @test !param(tool, "start_line").required
+        @test !param(tool, "end_line").required
     end
 end
 
 @testset "Tool JSON Serialization" begin
+    provider = FlootyStreams.OllamaProvider()
     tools = [pwd_tool(), ls_tool(), read_tool(), write_tool()]
 
     for tool in tools
-        json = JSON3.write(tool)
+        json = JSON3.write(build_tool(tool, provider))
         @test json isa String
         @test occursin("\"type\":\"function\"", json)
         @test occursin("\"function\":{", json)
@@ -124,8 +95,9 @@ end
 end
 
 @testset "ChatRequest with Tools" begin
+    provider = FlootyStreams.OllamaProvider()
     msg = FlootyStreams.OllamaMessage(role="user", content="Check what files are here")
-    tools = [pwd_tool(), ls_tool(), read_tool()]
+    tools = [build_tool(t, provider) for t in (pwd_tool(), ls_tool(), read_tool())]
 
     request = FlootyStreams.ChatRequest(
         model="nemotron-3-nano:30b-cloud",
@@ -139,5 +111,4 @@ end
     @test occursin("\"type\":\"function\"", json)
 end
 
-# Cleanup
 rm(test_dir, recursive=true)

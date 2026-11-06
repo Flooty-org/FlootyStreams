@@ -20,13 +20,21 @@ FlootyAbstract.tool_calls(msg::OllamaMessage) = msg.tool_calls
 FlootyAbstract.create_attachments(provider::OllamaProvider, paths::Vector{String}, mime_types::Vector{String}) =
     [ImageAttachment(path, mime) for (path, mime) in zip(paths, mime_types)]
 
-FlootyAbstract.create_provider_instance(::Val{:ollama}; config::Dict{Symbol, Any} = Dict{Symbol, Any}()) = OllamaProvider()
+function FlootyAbstract.create_provider_instance(::Val{:ollama}; config::Dict{Symbol, Any} = Dict{Symbol, Any}())
+    baseURL = get(config, :baseURL, "http://localhost:11434")
+    timeout = get(config, :timeout, 120)
+    api_key = get(config, :apiKey, get(config, :api_key, nothing))
+    return OllamaProvider(; baseURL = baseURL, timeout = timeout, apiKey = api_key)
+end
 
 FlootyAbstract.provider_name(provider::OllamaProvider) = :ollama
+
+FlootyAbstract.list_provider_models(provider::OllamaProvider) = list(provider).models
 
 function FlootyAbstract.list_provider_models(::Val{:ollama}, config::Dict{Symbol,Any})
     baseURL = get(config, :baseURL, "http://localhost:11434")
     timeout = get(config, :timeout, 120)
+    api_key = get(config, :apiKey, get(config, :api_key, nothing))
     ttl = get(config, :cache_ttl, DEFAULT_CACHE_TTL)
 
     # Use cached model list if available
@@ -37,7 +45,7 @@ function FlootyAbstract.list_provider_models(::Val{:ollama}, config::Dict{Symbol
     end
 
     # Fetch fresh models
-    provider = OllamaProvider(; baseURL=baseURL, timeout=timeout)
+    provider = OllamaProvider(; baseURL=baseURL, timeout=timeout, apiKey=api_key)
     response = list(provider)
     models = response.models
 

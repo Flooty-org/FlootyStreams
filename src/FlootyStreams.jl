@@ -4,9 +4,12 @@ using FlootyAbstract
 using FlootyBase
 using StructTypes
 
-# Provider lifecycle hooks (implemented per-provider)
+# Provider lifecycle hooks (implemented per-provider). Providers with no
+# process to start (HTTP-only providers) are trivially "started".
 function start_provider end
 function stop_provider end
+start_provider(::FlootyAbstract.AbstractLLMProvider) = true
+stop_provider(::FlootyAbstract.AbstractLLMProvider) = true
 
 # Model cache utility (for all providers)
 include("model_cache.jl")
@@ -35,6 +38,10 @@ include("openai/chutes.jl")
 include("flootycompute/types.jl")
 include("flootycompute/interface.jl")
 
+# Provider router (local Hub + remote Compute)
+include("router/types.jl")
+include("router/interface.jl")
+
 export create_stream
 export OllamaMessage, OllamaError, OllamaTool, OllamaToolCall, ImageAttachment, ImageData, OllamaProvider, LlamaCppProvider, LLAMACPP_BASE_URL, set_llamacpp_base_url!
 export OllamaModel
@@ -49,6 +56,7 @@ export OpenAIModel
 export OpenAIFunction, OpenAITextContent, OpenAIImageContent, OpenAIImageUrl
 export ChutesProvider
 export FlootyComputeProvider, FlootyComputeModel, GLOBAL_FLOOTYCOMPUTE_PROVIDER, add_peer
+export RouterProvider, RouterModel
 export start_provider, stop_provider
 export get_cached_models, cache_models, invalidate_model_cache, clear_model_cache, DEFAULT_CACHE_TTL
 export GLOBAL_PROVIDER
