@@ -1,5 +1,5 @@
 using HTTP
-using JSON3
+using JSON
 
 # Helper function to handle HTTP requests
 function _request_headers(provider::OllamaProvider)
@@ -20,7 +20,7 @@ function _request(provider::OllamaProvider, method::String, endpoint::String, bo
                 # blocking the caller forever (the app's agent loop hangs on it).
                 HTTP.open(method, url, headers=headers,
                           readtimeout=provider.timeout) do jsonstream
-                    write(jsonstream, JSON3.write(body))
+                    write(jsonstream, JSON.json(body; omit_null = true))
                     closewrite(jsonstream)
                     startread(jsonstream)
                     # Ollama streams newline-delimited JSON. `readavailable`
@@ -36,23 +36,23 @@ function _request(provider::OllamaProvider, method::String, endpoint::String, bo
                             line = String(pending[1:(idx - 1)])
                             deleteat!(pending, 1:idx)
                             isempty(strip(line)) && continue
-                            c = JSON3.read(line)
+                            c = JSON.parse(line; dicttype = Dict{String,Any})
                             put!(channel, c)  # Use synchronous put! instead of @async
                             done = c.done == true
                         end
                     end
                     if !done && !isempty(strip(String(pending)))
-                        put!(channel, JSON3.read(String(pending)))
+                        put!(channel, JSON.parse(String(pending); dicttype = Dict{String,Any}))
                     end
                 end
             end
         end
         response = if !isnothing(body)
-            HTTP.request(method, url, headers, JSON3.write(body); readtimeout=provider.timeout)
+            HTTP.request(method, url, headers, JSON.json(body; omit_null = true); readtimeout=provider.timeout)
         else
             HTTP.request(method, url, headers; readtimeout=provider.timeout)
         end
-        return JSON3.read(String(response.body))
+        return JSON.parse(String(response.body); dicttype = Dict{String,Any})
     catch e
         if e isa HTTP.StatusError
             throw(OllamaError(String(e.response.body), e.status))
@@ -84,7 +84,7 @@ function generate(provider::OllamaProvider, prompt::String,
         response = _request(provider, "POST", "/api/generate", request, stream=true)
         return Channel{Any}(Inf) do ch
             for i in response
-                put!(ch, JSON3.read(JSON3.write(i), GenerateResponse))  # Use synchronous put! instead of @async
+                put!(ch, JSON.parse(JSON.json(i), GenerateResponse))  # Use synchronous put! instead of @async
             end
         end
     else
@@ -112,13 +112,22 @@ function chat(provider::OllamaProvider, messages::Vector{OllamaMessage},
     if stream
         response = _request(provider, "POST", "/api/chat", request, stream=true)
         return Channel{ChatResponse}(Inf) do ch
-            for i in response
-                put!(ch, JSON3.read(JSON3.write(i), ChatResponse))  # Use synchronous put! instead of @async
+            try
+                for i in response
+                    put!(ch, JSON.parse(JSON.json(i), ChatResponse))  # Use synchronous put! instead of @async
+                end
+            finally
+                if response isa Channel
+                    try
+                        close(response)
+                    catch
+                    end
+                end
             end
         end
     else
         response_data = _request(provider, "POST", "/api/chat", request)
-        return JSON3.read(JSON3.write(response_data), ChatResponse)
+        return JSON.parse(JSON.json(response_data), ChatResponse)
     end
 end
 
@@ -152,7 +161,7 @@ function pull(provider::OllamaProvider, model::String; stream::Bool=false)
         return Channel(32) do channel
             for line in eachline(response.body)
                 isempty(line) && continue
-                status = JSON3.read(line)
+                status = JSON.parse(line; dicttype = Dict{String,Any})
                 put!(channel, status)
                 status.status == "success" && break
             end
@@ -172,7 +181,7 @@ function push(provider::OllamaProvider, model::String; stream::Bool = false)
         return Channel(32) do channel
             for line in eachline(response.body)
                 isempty(line) && continue
-                status = JSON3.read(line)
+                status = JSON.parse(line; dicttype = Dict{String,Any})
                 put!(channel, status)
                 status.status == "success" && break
             end
@@ -202,7 +211,7 @@ function create(provider::OllamaProvider, model::String;
         return Channel(32) do channel
             for line in eachline(response.body)
                 isempty(line) && continue
-            status = JSON3.read(line)
+            status = JSON.parse(line; dicttype = Dict{String,Any})
                 put!(channel, status)
                 status.status == "success" && break
             end
@@ -219,7 +228,7 @@ end
 function list(provider::OllamaProvider)
    try
         response_data = _request(provider, "GET", "/api/tags")
-        return JSON3.read(JSON3.write(response_data), FlootyBase.ListModelsResponse{Vector{OllamaModel}})
+        return JSON.parse(JSON.json(response_data), FlootyBase.ListModelsResponse{Vector{OllamaModel}})
    catch e
         rethrow(e)
    end

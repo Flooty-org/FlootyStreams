@@ -1,9 +1,8 @@
-import StructTypes
-using JSON3
+using JSON
 using OrderedCollections
 using Base64
 
-using FlootyAbstract: AbstractProviderObject, AbstractAttachment, AbstractLLMProvider, AbstractMessage, AbstractTool, AbstractToolCall, AbstractModel, model_name, model_provider, AbstractChatResponse, response_message
+using FlootyAbstract: AbstractProviderObject, AbstractAttachment, AbstractLLMProvider, AbstractMessage, AbstractTool, AbstractToolCall, AbstractModel, model_name, model_provider, AbstractChatResponse, response_message, OpenAICompatibleProvider
 
 # OpenAI Provider implementation
 # OpenAI is the canonical OpenAI-compatible provider
@@ -18,7 +17,21 @@ mutable struct OpenAIProvider <: OpenAICompatibleProvider
     end
 end
 
-StructTypes.StructType(::Type{OpenAIProvider}) = StructTypes.Mutable()
+
+mutable struct OpenRouterProvider <: OpenAICompatibleProvider
+    baseURL::String
+    apiKey::String
+    timeout::Int64
+    siteUrl::String
+    siteName::String
+
+    function OpenRouterProvider(; baseURL::String="https://openrouter.ai/api/v1",
+                                apiKey::String="", timeout::Int64=120,
+                                siteUrl::String="", siteName::String="")
+        new(rstrip(baseURL, '/'), apiKey, timeout, siteUrl, siteName)
+    end
+end
+
 
 # Base types for the type system
 abstract type OpenAIObject <: AbstractProviderObject end
@@ -31,7 +44,6 @@ struct OpenAIError <: AbstractFlootyError
     type::String
 end
 
-StructTypes.StructType(::Type{OpenAIError}) = StructTypes.Struct()
 
 Base.show(io::IO, e::OpenAIError) = print(io, "OpenAIError($(e.status)): $(e.type) - $(e.message)")
 
@@ -49,48 +61,102 @@ function OpenAIFunction(name::String, desc::Union{String,Nothing},
     return OpenAIFunction(name, desc, converted, nothing)
 end
 
-StructTypes.StructType(::Type{OpenAIFunction}) = StructTypes.Struct()
-StructTypes.omitempties(::Type{OpenAIFunction}) = (:description, :parameters, :arguments)
+function StructUtils.lower(x::OpenAIFunction)
+    if x.arguments !== nothing
+        return OrderedDict{String,Any}(
+            "name" => x.name,
+            "arguments" => x.arguments,
+        )
+    else
+        return OrderedDict{String,Any}(
+            "name" => x.name,
+            "description" => x.description,
+            "parameters" => x.parameters,
+        )
+    end
+end
 
-function StructTypes.construct(::Type{OpenAIFunction}, x::Dict)
-    name = get(x, "name", "")
+function StructUtils.lift(::Type{OpenAIFunction}, x::AbstractDict)
+    name = String(get(x, "name", ""))
     if haskey(x, "arguments")
-        args_str = x["arguments"]
-        args_dict = try JSON3.read(args_str, OrderedDict{String,Any}) catch _ OrderedDict{String,Any}() end
-        return OpenAIFunction(name, nothing, args_dict, args_str)
+        args_str = get(x, "arguments", nothing)
+        args_dict = args_str isa AbstractString ?
+            try JSON.parse(args_str; dicttype = OrderedDict{String,Any}) catch _ OrderedDict{String,Any}() end :
+            OrderedDict{String,Any}(String(k) => v for (k, v) in pairs(args_str))
+        return OpenAIFunction(name, nothing, args_dict, String(args_str))
     else
         desc = get(x, "description", nothing)
         params = get(x, "parameters", nothing)
+        if params isa AbstractDict
+            params = OrderedDict{String,Any}(String(k) => v for (k, v) in pairs(params))
+        end
         return OpenAIFunction(name, desc, params, nothing)
     end
 end
 
-struct OpenAITool <: AbstractTool
-    type::String
-    function_::OpenAIFunction
+function _lift_openai_function(x::AbstractDict)
+    name = String(get(x, "name", ""))
+    if haskey(x, "arguments")
+        args_str = get(x, "arguments", nothing)
+        args_dict = args_str isa AbstractString ?
+            try JSON.parse(args_str; dicttype = OrderedDict{String,Any}) catch _ OrderedDict{String,Any}() end :
+            OrderedDict{String,Any}(String(k) => v for (k, v) in pairs(args_str))
+        return OpenAIFunction(name, nothing, args_dict, String(args_str))
+    else
+        desc = get(x, "description", nothing)
+        params = get(x, "parameters", nothing)
+        if params isa AbstractDict
+            params = OrderedDict{String,Any}(String(k) => v for (k, v) in pairs(params))
+        end
+        return OpenAIFunction(name, desc, params, nothing)
+    end
 end
 
-StructTypes.StructType(::Type{OpenAITool}) = StructTypes.Struct()
-StructTypes.names(::Type{OpenAITool}) = ((:function_, :function),)
+StructUtils.@tags struct OpenAITool <: AbstractTool
+    type::String
+    function_::OpenAIFunction &(json=(name="function",),)
+end
+
+StructUtils.lower(x::OpenAITool) = Dict{String,Any}(
+    "type" => x.type,
+    "function" => x.function_,
+)
+
+function StructUtils.lift(::Type{OpenAITool}, x::AbstractDict)
+    f = get(x, "function", get(x, "function_", nothing))
+    f = f isa AbstractDict ? f : Dict{String,Any}()
+    return OpenAITool(String(get(x, "type", "function")), _lift_openai_function(f))
+end
 
 FlootyAbstract.tool_name(tool::OpenAITool) = tool.function_.name
 FlootyAbstract.tool_description(tool::OpenAITool) = tool.function_.description
 FlootyAbstract.tool_parameters(tool::OpenAITool) = tool.function_.parameters
 
-struct OpenAIToolCall <: AbstractToolCall
+StructUtils.@tags struct OpenAIToolCall <: AbstractToolCall
     id::String
     type::String
-    function_::OpenAIFunction
+    function_::OpenAIFunction &(json=(name="function",),)
 end
 
-StructTypes.StructType(::Type{OpenAIToolCall}) = StructTypes.Struct()
-StructTypes.names(::Type{OpenAIToolCall}) = ((:function_, :function),)
+StructUtils.lower(call::OpenAIToolCall) = Dict{String,Any}(
+    "id" => call.id,
+    "type" => call.type,
+    "function" => call.function_,
+)
+
+function StructUtils.lift(::Type{OpenAIToolCall}, x::AbstractDict)
+    f = get(x, "function", get(x, "function_", nothing))
+    f = f isa AbstractDict ? f : Dict{String,Any}()
+    return OpenAIToolCall(String(get(x, "id", "")),
+                          String(get(x, "type", "function")),
+                          _lift_openai_function(f))
+end
 
 FlootyAbstract.call_name(call::OpenAIToolCall) = call.function_.name
 FlootyAbstract.call_arguments(call::OpenAIToolCall) = begin
     if call.function_.arguments !== nothing
         try
-            JSON3.read(call.function_.arguments, Dict{String,Any})
+            JSON.parse(call.function_.arguments; dicttype = Dict{String,Any})
         catch
             Dict{String,Any}()
         end
@@ -99,14 +165,6 @@ FlootyAbstract.call_arguments(call::OpenAIToolCall) = begin
     end
 end
 FlootyAbstract.call_id(call::OpenAIToolCall) = call.id
-
-function StructTypes.lower(call::OpenAIToolCall)
-    Dict{String,Any}(
-        "id" => call.id,
-        "type" => call.type,
-        "function" => StructTypes.lower(call.function_)
-    )
-end
 
 # Image content for vision models
 struct OpenAIImageUrl <: AbstractProviderObject
@@ -118,7 +176,6 @@ struct OpenAIImageUrl <: AbstractProviderObject
     end
 end
 
-StructTypes.StructType(::Type{OpenAIImageUrl}) = StructTypes.Struct()
 
 struct OpenAIImageContent <: AbstractProviderObject
     type::String
@@ -129,7 +186,6 @@ struct OpenAIImageContent <: AbstractProviderObject
     end
 end
 
-StructTypes.StructType(::Type{OpenAIImageContent}) = StructTypes.Struct()
 
 # Text content for multimodal messages
 struct OpenAITextContent <: AbstractProviderObject
@@ -141,26 +197,29 @@ struct OpenAITextContent <: AbstractProviderObject
     end
 end
 
-StructTypes.StructType(::Type{OpenAITextContent}) = StructTypes.Struct()
 
 # Message content can be String or Vector of content items
 const OpenAIMessageContent = Union{String, Vector{<:AbstractProviderObject}}
 
-@kwdef struct OpenAIMessage <: AbstractMessage
+StructUtils.@kwdef struct OpenAIMessage <: AbstractMessage
     role::String = "user"
     content::Union{String, Vector{<:AbstractProviderObject}, Nothing} = nothing
+    reasoning_content::Union{String, Nothing} = nothing
     tool_calls::Union{Vector{OpenAIToolCall}, Nothing} = nothing
     tool_call_id::Union{String, Nothing} = nothing
     name::Union{String, Nothing} = nothing
     _type::String = "OpenAIMessage"
 end
 
-StructTypes.StructType(::Type{OpenAIMessage}) = StructTypes.Struct()
-StructTypes.omitempties(::Type{OpenAIMessage}) = (:content, :tool_calls, :tool_call_id, :name)
-StructTypes.defaults(::Type{OpenAIMessage}) = (role = "user", _type = "OpenAIMessage")
+StructUtils.fielddefaults(::StructUtils.StructStyle, ::Type{OpenAIMessage}) = (
+    role = "user", content = nothing, reasoning_content = nothing,
+    tool_calls = nothing, tool_call_id = nothing, name = nothing,
+    _type = "OpenAIMessage",
+)
+
 
 # Custom serialization for OpenAI API format
-function StructTypes.lower(msg::OpenAIMessage)
+function StructUtils.lower(msg::OpenAIMessage)
     d = Dict{String,Any}(
         "role" => msg.role,
         "_type" => "OpenAIMessage"  # Include type discriminator
@@ -197,21 +256,20 @@ end
     response_format::Union{Dict{String,Any}, Nothing} = nothing
 end
 
-StructTypes.StructType(::Type{ChatCompletionRequest}) = StructTypes.Struct()
-StructTypes.omitempties(::Type{ChatCompletionRequest}) = (
-    :temperature, :top_p, :n, :stop, :max_tokens,
-    :presence_penalty, :frequency_penalty, :tools, :tool_choice, :response_format
-)
 
 # Delta content for streaming
 struct DeltaContent <: OpenAIObject
     role::Union{String, Nothing}
     content::Union{String, Nothing}
+    reasoning_content::Union{String, Nothing}
     tool_calls::Union{Vector{OpenAIToolCall}, Nothing}
 end
 
-StructTypes.StructType(::Type{DeltaContent}) = StructTypes.Struct()
-StructTypes.omitempties(::Type{DeltaContent}) = (:role, :content, :tool_calls)
+StructUtils.fielddefaults(::StructUtils.StructStyle, ::Type{DeltaContent}) = (
+    role = nothing, content = nothing, reasoning_content = nothing,
+    tool_calls = nothing,
+)
+
 
 @kwdef struct ChatCompletionChoice <: OpenAIResponse
     index::Int = 0
@@ -221,22 +279,31 @@ StructTypes.omitempties(::Type{DeltaContent}) = (:role, :content, :tool_calls)
     logprobs::Union{Nothing, Any} = nothing
 end
 
-StructTypes.StructType(::Type{ChatCompletionChoice}) = StructTypes.Struct()
-StructTypes.omitempties(::Type{ChatCompletionChoice}) = (:message, :delta, :finish_reason, :logprobs)
+StructUtils.fielddefaults(::StructUtils.StructStyle, ::Type{ChatCompletionChoice}) = (
+    index = 0, message = nothing, delta = nothing,
+    finish_reason = nothing, logprobs = nothing,
+)
+
 
 # Token details
 struct TokenDetails <: OpenAIObject
     cached_tokens::Int
 end
 
-StructTypes.StructType(::Type{TokenDetails}) = StructTypes.Struct()
+StructUtils.fielddefaults(::StructUtils.StructStyle, ::Type{TokenDetails}) = (
+    cached_tokens = 0,
+)
+
 
 # Completion token details
 struct CompletionTokenDetails <: OpenAIObject
     reasoning_tokens::Int
 end
 
-StructTypes.StructType(::Type{CompletionTokenDetails}) = StructTypes.Struct()
+StructUtils.fielddefaults(::StructUtils.StructStyle, ::Type{CompletionTokenDetails}) = (
+    reasoning_tokens = 0,
+)
+
 
 # Usage statistics
 struct CompletionUsage <: OpenAIObject
@@ -247,8 +314,11 @@ struct CompletionUsage <: OpenAIObject
     completion_tokens_details::Union{CompletionTokenDetails, Nothing}
 end
 
-StructTypes.StructType(::Type{CompletionUsage}) = StructTypes.Struct()
-StructTypes.omitempties(::Type{CompletionUsage}) = (:prompt_tokens_details, :completion_tokens_details)
+StructUtils.fielddefaults(::StructUtils.StructStyle, ::Type{CompletionUsage}) = (
+    prompt_tokens = 0, completion_tokens = 0, total_tokens = 0,
+    prompt_tokens_details = nothing, completion_tokens_details = nothing,
+)
+
 
 @kwdef struct ChatCompletionResponse <: OpenAIResponse
     id::String
@@ -261,8 +331,12 @@ StructTypes.omitempties(::Type{CompletionUsage}) = (:prompt_tokens_details, :com
     system_fingerprint::Union{String, Nothing} = nothing
 end
 
-StructTypes.StructType(::Type{ChatCompletionResponse}) = StructTypes.Struct()
-StructTypes.omitempties(::Type{ChatCompletionResponse}) = (:usage, :service_tier, :system_fingerprint)
+StructUtils.fielddefaults(::StructUtils.StructStyle, ::Type{ChatCompletionResponse}) = (
+    id = "", object = "chat.completion", created = 0, model = "",
+    choices = ChatCompletionChoice[], usage = nothing,
+    service_tier = nothing, system_fingerprint = nothing,
+)
+
 
 function FlootyAbstract.response_message(response::ChatCompletionResponse)
     isempty(response.choices) && error("ChatCompletionResponse has no choices")
@@ -277,7 +351,11 @@ end
     choices::Vector{ChatCompletionChoice}
 end
 
-StructTypes.StructType(::Type{ChatCompletionChunk}) = StructTypes.Struct()
+StructUtils.fielddefaults(::StructUtils.StructStyle, ::Type{ChatCompletionChunk}) = (
+    id = "", object = "chat.completion.chunk", created = 0, model = "",
+    choices = ChatCompletionChoice[],
+)
+
 
 # Embedding request/response
 @kwdef struct EmbeddingRequest <: OpenAIRequest
@@ -287,8 +365,6 @@ StructTypes.StructType(::Type{ChatCompletionChunk}) = StructTypes.Struct()
     dimensions::Union{Int, Nothing} = nothing
 end
 
-StructTypes.StructType(::Type{EmbeddingRequest}) = StructTypes.Struct()
-StructTypes.omitempties(::Type{EmbeddingRequest}) = (:encoding_format, :dimensions)
 
 struct EmbeddingData <: OpenAIResponse
     object::String
@@ -296,7 +372,6 @@ struct EmbeddingData <: OpenAIResponse
     index::Int
 end
 
-StructTypes.StructType(::Type{EmbeddingData}) = StructTypes.Struct()
 
 @kwdef struct EmbeddingResponse <: OpenAIResponse
     object::String
@@ -305,8 +380,6 @@ StructTypes.StructType(::Type{EmbeddingData}) = StructTypes.Struct()
     usage::Union{Dict{String,Int}, Nothing} = nothing
 end
 
-StructTypes.StructType(::Type{EmbeddingResponse}) = StructTypes.Struct()
-StructTypes.omitempties(::Type{EmbeddingResponse}) = (:usage,)
 
 # Models
 struct OpenAIModel <: AbstractModel
@@ -316,7 +389,6 @@ struct OpenAIModel <: AbstractModel
     owned_by::String
 end
 
-StructTypes.StructType(::Type{OpenAIModel}) = StructTypes.Struct()
 
 FlootyAbstract.model_name(model::OpenAIModel) = model.id
 FlootyAbstract.model_provider(model::OpenAIModel) = :openai

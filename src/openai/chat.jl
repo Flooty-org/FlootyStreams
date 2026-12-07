@@ -1,20 +1,31 @@
 using HTTP
-using JSON3
+using JSON
 
-# Helper function to handle HTTP requests
-function _request(provider::OpenAIProvider, method::String, endpoint::String, body=nothing; stream::Bool=false)
-    url = string(provider.baseURL, endpoint)
+const OpenAIHTTPProvider = Union{OpenAIProvider, OpenRouterProvider}
+
+function _openai_headers(provider::OpenAIHTTPProvider)
     headers = [
         "Content-Type" => "application/json",
         "Authorization" => "Bearer $(provider.apiKey)"
     ]
+    if provider isa OpenRouterProvider
+        isempty(provider.siteUrl) || push!(headers, "HTTP-Referer" => provider.siteUrl)
+        isempty(provider.siteName) || push!(headers, "X-Title" => provider.siteName)
+    end
+    return headers
+end
+
+# Helper function to handle HTTP requests
+function _request(provider::OpenAIHTTPProvider, method::String, endpoint::String, body=nothing; stream::Bool=false)
+    url = string(provider.baseURL, endpoint)
+    headers = _openai_headers(provider)
     
     try
         if stream
             return Channel(Inf) do channel
                 HTTP.open(method, url, headers=headers) do jsonstream
                     if body !== nothing
-                        write(jsonstream, JSON3.write(body))
+                        write(jsonstream, JSON.json(body; omit_null = true))
                     end
                     closewrite(jsonstream)
                     r = startread(jsonstream)
@@ -28,7 +39,7 @@ function _request(provider::OpenAIProvider, method::String, endpoint::String, bo
                                 break
                             end
                             try
-                                data = JSON3.read(data_str)
+                                data = JSON.parse(data_str; dicttype = Dict{String,Any})
                                 put!(channel, data)
                             catch e
                                 @warn "Failed to parse SSE data: $data_str" exception=e
@@ -40,18 +51,20 @@ function _request(provider::OpenAIProvider, method::String, endpoint::String, bo
         end
         
         response = if body !== nothing
-            HTTP.request(method, url, headers, JSON3.write(body); readtimeout=provider.timeout)
+            HTTP.request(method, url, headers, JSON.json(body; omit_null = true); readtimeout=provider.timeout)
         else
             HTTP.request(method, url, headers; readtimeout=provider.timeout)
         end
-        return JSON3.read(String(response.body))
+        return JSON.parse(String(response.body); dicttype = Dict{String,Any})
     catch e
         if e isa HTTP.StatusError
             error_body = String(e.response.body)
             try
-                error_json = JSON3.read(error_body)
-                error_type = get(error_json, :error, Dict()) |> x -> get(x, :type, "unknown")
-                error_message = get(error_json, :error, Dict()) |> x -> get(x, :message, error_body)
+                error_json = JSON.parse(error_body; dicttype = Dict{String,Any})
+                raw_type = get(error_json, "error", Dict()) |> x -> get(x, "type", "unknown")
+                raw_message = get(error_json, "error", Dict()) |> x -> get(x, "message", error_body)
+                error_type = raw_type isa AbstractString ? String(raw_type) : "unknown"
+                error_message = raw_message isa AbstractString ? String(raw_message) : error_body
                 throw(OpenAIError(error_message, e.status, error_type))
             catch
                 throw(OpenAIError(error_body, e.status, "unknown"))
@@ -62,7 +75,7 @@ function _request(provider::OpenAIProvider, method::String, endpoint::String, bo
     end
 end
 
-function chat(provider::OpenAIProvider, messages::Vector{OpenAIMessage},
+function chat(provider::OpenAIHTTPProvider, messages::Vector{OpenAIMessage},
               model::String,
               stream::Bool=false;
               temperature::Union{Float64, Nothing}=nothing,
@@ -88,45 +101,58 @@ function chat(provider::OpenAIProvider, messages::Vector{OpenAIMessage},
     if stream
         response = _request(provider, "POST", "/chat/completions", request, stream=true)
         return Channel{ChatCompletionChunk}(Inf) do ch
-            for chunk in response
-                put!(ch, JSON3.read(JSON3.write(chunk), ChatCompletionChunk))
+            try
+                for chunk in response
+                    put!(ch, JSON.parse(JSON.json(chunk), ChatCompletionChunk))
+                end
+            finally
+                if response isa Channel
+                    try
+                        close(response)
+                    catch
+                    end
+                end
             end
         end
     else
         response_data = _request(provider, "POST", "/chat/completions", request)
-        return JSON3.read(JSON3.write(response_data), ChatCompletionResponse)
+        return JSON.parse(JSON.json(response_data), ChatCompletionResponse)
     end
 end
 
-function embed(provider::OpenAIProvider, text::String, model::String="text-embedding-3-small")
+function embed(provider::OpenAIHTTPProvider, text::String, model::String="text-embedding-3-small")
     request = EmbeddingRequest(
         model=model,
         input=text
     )
     response = _request(provider, "POST", "/embeddings", request)
-    return JSON3.read(JSON3.write(response), EmbeddingResponse)
+    return JSON.parse(JSON.json(response), EmbeddingResponse)
 end
 
-function embed(provider::OpenAIProvider, texts::Vector{String}, model::String="text-embedding-3-small")
+function embed(provider::OpenAIHTTPProvider, texts::Vector{String}, model::String="text-embedding-3-small")
     request = EmbeddingRequest(
         model=model,
         input=texts
     )
     response = _request(provider, "POST", "/embeddings", request)
-    return JSON3.read(JSON3.write(response), EmbeddingResponse)
+    return JSON.parse(JSON.json(response), EmbeddingResponse)
 end
 
-function list(provider::OpenAIProvider)
+function list(provider::OpenAIHTTPProvider)
     try
         response_data = _request(provider, "GET", "/models")
         # Manually parse since external API doesn't have _type field
+        default_owner = provider isa OpenRouterProvider ? "openrouter" : "openai"
         models = OpenAIModel[]
-        for m in get(response_data, :data, [])
+        for m in get(response_data, "data", [])
+            id = get(m, "id", nothing)
+            id === nothing && continue
+            created = get(m, "created", 0)
             push!(models, OpenAIModel(
-                id = m.id,
-                object = get(m, :object, "model"),
-                created = get(m, :created, 0),
-                owned_by = get(m, :owned_by, "openai")
+                String(id),
+                String(something(get(m, "object", nothing), "model")),
+                created isa Number ? Int(created) : 0,
+                String(something(get(m, "owned_by", nothing), default_owner))
             ))
         end
         return models
@@ -135,10 +161,10 @@ function list(provider::OpenAIProvider)
     end
 end
 
-function retrieve_model(provider::OpenAIProvider, model::String)
+function retrieve_model(provider::OpenAIHTTPProvider, model::String)
     try
         response_data = _request(provider, "GET", "/models/$model")
-        return JSON3.read(JSON3.write(response_data), OpenAIModel)
+        return JSON.parse(JSON.json(response_data), OpenAIModel)
     catch e
         rethrow(e)
     end
