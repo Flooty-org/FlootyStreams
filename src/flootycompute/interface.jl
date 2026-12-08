@@ -921,3 +921,37 @@ function add_peer(p::FlootyComputeProvider, ticket::String; attempts::Int=3)
     end
     return false
 end
+
+# ─── SystemOne (decision) over P2P ──────────────────────────────────────────
+# Forward the typed decision request to the peer Hub's /v1/systemone through the
+# same P2P inference round-trip, using the `__path` hint the peer honours.
+function FlootyStreams.systemone(p::FlootyComputeProvider, model::String, state, questions;
+                                 images = nothing, keep_alive = nothing)
+    p.nodeRunning || FlootyStreams.start_provider(p)
+    peer, remote_model = _select_peer(p, model)
+    if peer === nothing
+        peer_id, _ = _split_peer_model(model)
+        if peer_id !== nothing
+            deadline = time() + 20.0
+            while peer === nothing && time() < deadline
+                sleep(1.0)
+                peer, remote_model = _select_peer(p, model)
+            end
+        end
+    end
+    peer === nothing && error("No FlootyCompute peer available for model $model")
+    req = SystemOneRequest(; model = remote_model, state = state,
+                           questions = questions, images = images,
+                           keep_alive = keep_alive)
+    payload = JSON.parse(JSON.json(req; omit_null = true);
+                         dicttype = Dict{String,Any})
+    payload["__path"] = "/v1/systemone"
+    raw = try
+        lock(PEER_CALL_LOCK) do
+            FlootyCompute.sendInferenceJson(peer.peer_id, JSON.json(payload))
+        end
+    catch err
+        error("FlootyCompute systemone failed: $err")
+    end
+    return _parse_systemone_response(JSON.parse(raw; dicttype = Dict{String,Any}))
+end
