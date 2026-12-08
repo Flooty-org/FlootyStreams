@@ -298,3 +298,21 @@ function FlootyStreams.chat(provider::OpenAIHTTPProvider,
     end
     return _ollama_response_from_openai(result, model)
 end
+
+# ─── SystemOne (decision) over an OpenAI-compatible Hub ──────────────────────
+# The Hub (FlootyHub) implements /v1/systemone for decision-class models. The
+# OpenAI-compatible baseURL ends in /v1, so the endpoint is <baseURL>/systemone.
+function systemone(provider::OpenAIHTTPProvider, request::SystemOneRequest)
+    url = string(provider.baseURL, "/systemone")
+    resp = HTTP.post(url, _openai_headers(provider),
+                     JSON.json(request; omit_null = true);
+                     readtimeout = provider.timeout * 1000, retry = false)
+    return _parse_systemone_response(JSON.parse(String(resp.body);
+                                               dicttype = Dict{String,Any}))
+end
+
+systemone(provider::OpenAIHTTPProvider, model::String, state, questions;
+          images = nothing, keep_alive = nothing) =
+    systemone(provider, SystemOneRequest(; model = model, state = state,
+                                         questions = questions, images = images,
+                                         keep_alive = keep_alive))

@@ -19,7 +19,7 @@ function _router_local_models(p::RouterProvider)
     try
         return FlootyAbstract.list_provider_models(p.local_provider)
     catch e
-        @warn "[Router] local model listing failed" exception=e
+        @debug "[Router] local model listing unavailable" exception=e
         return AbstractModel[]
     end
 end
@@ -190,4 +190,14 @@ function FlootyAbstract.create_provider_instance(::Val{:router}; config::Dict{Sy
         local_prefix = get(config, :local_prefix, "hub"),
         remote_prefix = get(config, :remote_prefix, "p2p"),
     )
+end
+
+# SystemOne: route the decision request to the backend that owns the model.
+function FlootyStreams.systemone(p::RouterProvider, model::String, state, questions;
+                                 images = nothing, keep_alive = nothing)
+    backend, target = _router_target(p, model)
+    prov = backend === :local ? p.local_provider : p.remote_provider
+    prov === nothing && error("Router has no $(backend) provider for model $model")
+    return FlootyStreams.systemone(prov, target, state, questions;
+                                   images = images, keep_alive = keep_alive)
 end
