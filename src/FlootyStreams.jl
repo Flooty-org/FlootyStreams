@@ -11,6 +11,10 @@ function stop_provider end
 start_provider(::FlootyAbstract.AbstractLLMProvider) = true
 stop_provider(::FlootyAbstract.AbstractLLMProvider) = true
 
+# Declared up front so per-provider `function FlootyStreams.systemone_raw(...)`
+# methods can be defined in any include order (flootycompute before router).
+function systemone_raw end
+
 # Model cache utility (for all providers)
 include("model_cache.jl")
 

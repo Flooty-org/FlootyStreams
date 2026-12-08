@@ -15,7 +15,7 @@ end
 function save_history(provider::OllamaProvider, history::Vector{OllamaMessage}, filename::String)
     f = open(filename, "w")
     for i in history
-        write(f, JSON3.write(i) * "\n")
+        write(f, JSON.json(i) * "\n")
     end
     close(f)
     return nothing
@@ -25,7 +25,7 @@ function load_history(provider::OllamaProvider, filename::String)
     f = open(filename, "r")
     history = Vector{OllamaMessage}()
     for line in eachline(f)
-        message = JSON3.read(line, OllamaMessage)
+        message = JSON.parse(line, OllamaMessage)
         push!(history, message)
     end
     close(f)

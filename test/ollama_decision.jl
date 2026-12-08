@@ -1,6 +1,6 @@
 using Test
 using FlootyStreams
-using JSON3
+using JSON
 using OrderedCollections
 using HTTP
 using Base64
@@ -54,7 +54,7 @@ using Base64
             images=[FlootyStreams.ImageData(image_path)],
             keep_alive="5m",
         )
-        json = JSON3.read(JSON3.write(request))
+        json = JSON.parse(JSON.json(request; omit_null = true))
 
         @test json.model == "laya"
         @test json.state.ticket == "I was charged twice."
@@ -66,12 +66,12 @@ using Base64
         @test json.images == [Base64.base64encode(image_bytes)]
         @test json.keep_alive == "5m"
 
-        minimal = JSON3.read(JSON3.write(SystemOneRequest(
+        minimal = JSON.parse(JSON.json(SystemOneRequest(
             model="nimble",
             state="checkout is down",
             questions=FlootyStreams._normalize_questions(
                 OrderedDict("urgent" => SystemOneNoulQuestion("Is this urgent?"))),
-        )))
+        ); omit_null = true))
         @test !haskey(minimal, :images)
         @test !haskey(minimal, :keep_alive)
 
@@ -101,7 +101,7 @@ using Base64
     end
 
     @testset "Response parsing" begin
-        raw = JSON3.read("""
+        raw = JSON.parse("""
         {
           "model": "laya",
           "answers": {
@@ -147,19 +147,19 @@ using Base64
         @test urgency.probabilities["1"] == 0.8
 
         @test_throws ArgumentError FlootyStreams._parse_systemone_answer(
-            JSON3.read("""{"type": "unknown"}"""))
+            JSON.parse("""{"type": "unknown"}"""))
     end
 
     @testset "HTTP endpoint and capabilities" begin
         captured = Dict{String,Any}()
         handler = function (request)
             if request.method == "POST" && request.target == "/v1/systemone"
-                body = JSON3.read(String(request.body))
+                body = JSON.parse(String(request.body); dicttype = Dict{String,Any})
                 captured["systemone"] = body
-                body.model == "missing" && return HTTP.Response(
-                    404, JSON3.write(Dict("error" => "model not found")))
-                return HTTP.Response(200, JSON3.write(Dict(
-                    "model" => body.model,
+                body["model"] == "missing" && return HTTP.Response(
+                    404, JSON.json(Dict("error" => "model not found")))
+                return HTTP.Response(200, JSON.json(Dict(
+                    "model" => body["model"],
                     "answers" => Dict(
                         "label" => Dict(
                             "type" => "choice",
@@ -171,14 +171,14 @@ using Base64
                     "usage" => Dict("input_tokens" => 31, "output_tokens" => 0),
                 )))
             elseif request.method == "POST" && request.target == "/api/show"
-                body = JSON3.read(String(request.body))
+                body = JSON.parse(String(request.body); dicttype = Dict{String,Any})
                 captured["show"] = body
-                return HTTP.Response(200, JSON3.write(Dict(
+                return HTTP.Response(200, JSON.json(Dict(
                     "capabilities" => ["decision"],
                     "details" => Dict("family" => "laya"),
                 )))
             elseif request.method == "GET" && request.target == "/api/tags"
-                return HTTP.Response(200, JSON3.write(Dict(
+                return HTTP.Response(200, JSON.json(Dict(
                     "models" => [Dict(
                         "name" => "laya",
                         "model" => "laya",
@@ -196,7 +196,7 @@ using Base64
                     )],
                 )))
             end
-            return HTTP.Response(404, JSON3.write(Dict("error" => "not found")))
+            return HTTP.Response(404, JSON.json(Dict("error" => "not found")))
         end
 
         server = HTTP.serve!(handler, "127.0.0.1", 0; listenany=true)
@@ -216,13 +216,13 @@ using Base64
             @test response.answers["label"].choice == "bug"
             @test response.answers["refund"].noul == 0.75
             @test response.usage.input_tokens == 31
-            @test captured["systemone"].state == "Checkout returns 500s."
-            @test captured["systemone"].questions.label.type == "choice"
-            @test !haskey(captured["systemone"].questions.refund, :criteria)
+            @test captured["systemone"]["state"] == "Checkout returns 500s."
+            @test captured["systemone"]["questions"]["label"]["type"] == "choice"
+            @test !haskey(captured["systemone"]["questions"]["refund"], "criteria")
 
             @test model_capabilities(provider, "laya") == [:decision]
             @test is_decision_model(provider, "laya")
-            @test captured["show"].model == "laya"
+            @test captured["show"]["model"] == "laya"
 
             models = FlootyStreams.list(provider).models
             @test length(models) == 1

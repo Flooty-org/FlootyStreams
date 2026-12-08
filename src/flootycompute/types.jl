@@ -5,7 +5,6 @@ FlootyCompute is a P2P TRANSPORT (Rust/iroh via libflootycompute) that routes
 requests to actual providers (Ollama, OpenAI, ...) running on remote peers.
 """
 
-import StructTypes
 using Dates
 
 using FlootyAbstract: AbstractLLMProvider, AbstractModel, AbstractProviderObject, AbstractTool
@@ -51,7 +50,6 @@ mutable struct FlootyComputeProvider <: AbstractLLMProvider
     end
 end
 
-StructTypes.StructType(::Type{FlootyComputeProvider}) = StructTypes.Mutable()
 
 const GLOBAL_FLOOTYCOMPUTE_PROVIDER = Ref{Union{FlootyComputeProvider,Nothing}}(nothing)
 
@@ -64,8 +62,6 @@ const GLOBAL_FLOOTYCOMPUTE_PROVIDER = Ref{Union{FlootyComputeProvider,Nothing}}(
     capabilities::Vector{Symbol} = Symbol[]
 end
 
-StructTypes.StructType(::Type{FlootyComputeModel}) = StructTypes.Struct()
-StructTypes.omitempties(::Type{FlootyComputeModel}) = (:peer_id,)
 
 FlootyAbstract.model_name(m::FlootyComputeModel) = m.name
 FlootyAbstract.model_provider(m::FlootyComputeModel) = :flootycompute

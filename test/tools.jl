@@ -3,7 +3,7 @@ using FlootyStreams
 using FlootyAbstract: AbstractTool, tool_name, tool_description, tool_parameters,
                      call_name, call_arguments, build_tool
 using FlootyBase: pwd_tool, ls_tool, read_tool, write_tool
-using JSON3
+using JSON
 
 test_dir = mktempdir()
 test_file = joinpath(test_dir, "sample.md")
@@ -51,7 +51,7 @@ end
     tools = [pwd_tool(), ls_tool(), read_tool(), write_tool()]
 
     for tool in tools
-        json = JSON3.write(build_tool(tool, provider))
+        json = JSON.json(build_tool(tool, provider))
         @test json isa String
         @test occursin("\"type\":\"function\"", json)
         @test occursin("\"function\":{", json)
@@ -61,14 +61,14 @@ end
 @testset "Simulated Tool Call Parsing" begin
     @testset "pwd call" begin
         call_json = """{"function": {"name": "pwd", "arguments": {}}}"""
-        call = JSON3.read(call_json, FlootyStreams.OllamaToolCall)
+        call = JSON.parse(call_json, FlootyStreams.OllamaToolCall)
         @test call_name(call) == "pwd"
         @test isempty(call_arguments(call))
     end
 
     @testset "read call with line range" begin
         call_json = """{"function": {"name": "read", "arguments": {"path": "$(test_file)", "start_line": 3, "end_line": 5}}}"""
-        call = JSON3.read(call_json, FlootyStreams.OllamaToolCall)
+        call = JSON.parse(call_json, FlootyStreams.OllamaToolCall)
         @test call_name(call) == "read"
         @test call_arguments(call)["path"] == test_file
         @test call_arguments(call)["start_line"] == 3
@@ -77,7 +77,7 @@ end
 
     @testset "write call with line range" begin
         call_json = """{"function": {"name": "write", "arguments": {"path": "file.txt", "content": "new content", "start_line": 10, "end_line": 15}}}"""
-        call = JSON3.read(call_json, FlootyStreams.OllamaToolCall)
+        call = JSON.parse(call_json, FlootyStreams.OllamaToolCall)
         @test call_name(call) == "write"
         args = call_arguments(call)
         @test args["path"] == "file.txt"
@@ -88,7 +88,7 @@ end
 
     @testset "ls call" begin
         call_json = """{"function": {"name": "ls", "arguments": {"path": "/home/user"}}}"""
-        call = JSON3.read(call_json, FlootyStreams.OllamaToolCall)
+        call = JSON.parse(call_json, FlootyStreams.OllamaToolCall)
         @test call_name(call) == "ls"
         @test call_arguments(call)["path"] == "/home/user"
     end
@@ -106,7 +106,7 @@ end
         tools=tools
     )
 
-    json = JSON3.write(request)
+    json = JSON.json(request)
     @test occursin("\"tools\":[", json)
     @test occursin("\"type\":\"function\"", json)
 end

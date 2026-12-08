@@ -1,7 +1,7 @@
 using Test
 using FlootyStreams
 using FlootyAbstract
-using JSON3
+using JSON
 using OrderedCollections
 
 @testset "OpenAI Types" begin
@@ -119,6 +119,30 @@ end
     end
 end
 
+@testset "OpenAI streaming decode defaults" begin
+    raw = JSON.parse("""
+    {"object":"chat.completion.chunk",
+     "choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":null}]}
+    """)
+    chunk = JSON.parse(JSON.json(raw), FlootyStreams.ChatCompletionChunk)
+    @test chunk.id == ""
+    @test chunk.object == "chat.completion.chunk"
+    @test chunk.created == 0
+    @test chunk.model == ""
+    @test length(chunk.choices) == 1
+    @test chunk.choices[1].delta !== nothing
+    @test chunk.choices[1].delta.content == "hi"
+    @test chunk.choices[1].finish_reason === nothing
+
+    raw_response = JSON.parse("""{"choices":[]}""")
+    response = JSON.parse(JSON.json(raw_response), FlootyStreams.ChatCompletionResponse)
+    @test response.id == ""
+    @test response.object == "chat.completion"
+    @test response.created == 0
+    @test response.model == ""
+    @test response.choices == FlootyStreams.ChatCompletionChoice[]
+end
+
 @testset "OpenAI Provider Instance" begin
     config = Dict{Symbol,Any}(
         :baseURL => "https://api.openrouter.ai/api/v1",
@@ -150,7 +174,7 @@ end
 
 @testset "OpenAI Serialization" begin
     msg = FlootyStreams.OpenAIMessage(role="user", content="Test")
-    json_str = JSON3.write(msg)
+    json_str = JSON.json(msg)
     @test contains(String(json_str), "user")
     @test contains(String(json_str), "Test")
     
@@ -160,7 +184,7 @@ end
         "function",
         FlootyStreams.OpenAIFunction("test", "desc", OrderedCollections.OrderedDict{String,Any}())
     )
-    json_str2 = JSON3.write(tool_call)
+    json_str2 = JSON.json(tool_call)
     @test contains(String(json_str2), "call_123")
 end
 

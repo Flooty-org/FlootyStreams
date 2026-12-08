@@ -1,5 +1,5 @@
 using HTTP
-using JSON3
+using JSON
 
 const OLLAMA_CLOUD_API = "https://ollama.com"
 
@@ -51,13 +51,13 @@ function FlootyAbstract.web_search(provider::OllamaWebSearchProvider, query::Str
     body = Dict("query" => query, "max_results" => clamp(max_results, 1, 10))
 
     try
-        response = HTTP.request("POST", url, headers, JSON3.write(body))
-        data = JSON3.read(String(response.body))
+        response = HTTP.request("POST", url, headers, JSON.json(body; omit_null = true))
+        data = JSON.parse(String(response.body); dicttype = Dict{String,Any})
         return WebSearchResponse([WebSearchResult(r.title, r.url, r.content) for r in data.results])
     catch e
         if e isa HTTP.StatusError
-            error_body = JSON3.read(String(e.response.body))
-            throw(OllamaError(get(error_body, :error, "Unknown error"), e.status))
+            error_body = JSON.parse(String(e.response.body); dicttype = Dict{String,Any})
+            throw(OllamaError(get(error_body, "error", "Unknown error"), e.status))
         else
             rethrow(e)
         end
@@ -76,8 +76,8 @@ function FlootyAbstract.web_fetch(provider::OllamaWebSearchProvider, url::String
     body = Dict("url" => url)
 
     try
-        response = HTTP.request("POST", api_url, headers, JSON3.write(body))
-        data = JSON3.read(String(response.body))
+        response = HTTP.request("POST", api_url, headers, JSON.json(body; omit_null = true))
+        data = JSON.parse(String(response.body); dicttype = Dict{String,Any})
         return WebFetchResponse(
             data.title,
             data.content,
@@ -85,8 +85,8 @@ function FlootyAbstract.web_fetch(provider::OllamaWebSearchProvider, url::String
         )
     catch e
         if e isa HTTP.StatusError
-            error_body = JSON3.read(String(e.response.body))
-            throw(OllamaError(get(error_body, :error, "Unknown error"), e.status))
+            error_body = JSON.parse(String(e.response.body); dicttype = Dict{String,Any})
+            throw(OllamaError(get(error_body, "error", "Unknown error"), e.status))
         else
             rethrow(e)
         end

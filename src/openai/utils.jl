@@ -15,7 +15,7 @@ end
 function save_history(history::Vector{OpenAIMessage}, filename::String)
     open(filename, "w") do f
         for msg in history
-            write(f, JSON3.write(msg) * "\n")
+            write(f, JSON.json(msg) * "\n")
         end
     end
     return nothing
@@ -26,7 +26,7 @@ function load_history(filename::String)
     open(filename, "r") do f
         for line in eachline(f)
             isempty(line) && continue
-            message = JSON3.read(line, OpenAIMessage)
+            message = JSON.parse(line, OpenAIMessage)
             push!(history, message)
         end
     end

@@ -1,7 +1,7 @@
 using FlootyAbstract
 using FlootyBase: ToolParameter
 using OrderedCollections
-using JSON3
+using JSON
 
 # Build OpenAITool from AbstractTool using FlootySessions interface
 function FlootyAbstract.build_tool(tool::AbstractTool, provider::OpenAIProvider)
@@ -46,26 +46,12 @@ function openai_tool_parameters_to_dict(params::OrderedDict{String,Any})
     params
 end
 
-function StructTypes.lower(x::OpenAIFunction)
-    if x.arguments !== nothing
-        OrderedDict{String,Any}(
-            "name" => x.name,
-            "arguments" => x.arguments
-        )
-    else
-        OrderedDict{String,Any}(
-            "name" => x.name,
-            "description" => x.description,
-            "parameters" => x.parameters
-        )
-    end
-end
 
-function StructTypes.construct(::Type{OpenAIFunction}, x::OrderedDict{String,Any})
+function StructUtils.lift(::Type{OpenAIFunction}, x::OrderedDict{String,Any})
     name = get(x, "name", "")
     if haskey(x, "arguments")
         args_str = x["arguments"]
-        args_dict = try JSON3.read(args_str, OrderedDict{String,Any}) catch _ OrderedDict{String,Any}() end
+        args_dict = try JSON.parse(args_str; dicttype = OrderedDict{String,Any}) catch _ OrderedDict{String,Any}() end
         return OpenAIFunction(name, nothing, args_dict, args_str)
     else
         params_dict = get(x, "parameters", OrderedDict{String,Any}())

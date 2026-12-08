@@ -1,7 +1,7 @@
 using Test
 using FlootyStreams
 using FlootyAbstract
-using JSON3
+using JSON
 using OrderedCollections
 
 @testset "Chutes Provider" begin

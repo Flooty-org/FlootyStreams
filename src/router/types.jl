@@ -30,8 +30,6 @@ end
     original_provider::String = ""
 end
 
-StructTypes.StructType(::Type{RouterModel}) = StructTypes.Struct()
-StructTypes.omitempties(::Type{RouterModel}) = (:peer_id,)
 
 FlootyAbstract.model_name(m::RouterModel) = m.name
 FlootyAbstract.model_provider(m::RouterModel) = :router

@@ -77,10 +77,6 @@ end
 SystemOneScoreQuestion(instructions; criteria) =
     SystemOneScoreQuestion(instructions, criteria)
 
-StructTypes.StructType(::Type{SystemOneChoiceQuestion}) = StructTypes.Struct()
-StructTypes.StructType(::Type{SystemOneNoulQuestion}) = StructTypes.Struct()
-StructTypes.omitempties(::Type{SystemOneNoulQuestion}) = (:criteria,)
-StructTypes.StructType(::Type{SystemOneScoreQuestion}) = StructTypes.Struct()
 
 struct SystemOneRequest <: OllamaRequest
     model::String
@@ -90,15 +86,12 @@ struct SystemOneRequest <: OllamaRequest
     keep_alive::Union{String,Int,Nothing}
 end
 
-StructTypes.StructType(::Type{SystemOneRequest}) = StructTypes.Struct()
-StructTypes.omitempties(::Type{SystemOneRequest}) = (:images, :keep_alive)
 
 @kwdef struct SystemOneUsage <: OllamaObject
     input_tokens::Int
     output_tokens::Int
 end
 
-StructTypes.StructType(::Type{SystemOneUsage}) = StructTypes.Struct()
 
 struct SystemOneChoiceAnswer <: SystemOneAnswer
     type::String
@@ -107,14 +100,12 @@ struct SystemOneChoiceAnswer <: SystemOneAnswer
     confidence::Float64
 end
 
-StructTypes.StructType(::Type{SystemOneChoiceAnswer}) = StructTypes.Struct()
 
 struct SystemOneNoulAnswer <: SystemOneAnswer
     type::String
     noul::Float64
 end
 
-StructTypes.StructType(::Type{SystemOneNoulAnswer}) = StructTypes.Struct()
 
 struct SystemOneScoreAnswer <: SystemOneAnswer
     type::String
@@ -124,7 +115,6 @@ struct SystemOneScoreAnswer <: SystemOneAnswer
     confidence::Float64
 end
 
-StructTypes.StructType(::Type{SystemOneScoreAnswer}) = StructTypes.Struct()
 
 struct SystemOneResponse <: OllamaObject
     model::String
@@ -132,7 +122,6 @@ struct SystemOneResponse <: OllamaObject
     usage::SystemOneUsage
 end
 
-StructTypes.StructType(::Type{SystemOneResponse}) = StructTypes.Struct()
 
 function Base.show(io::IO, response::SystemOneResponse)
     print(io, "SystemOneResponse(", response.model, ", ",
@@ -254,8 +243,8 @@ for a decision model or `[:completion, :tools]` for a chat model.
 """
 function model_capabilities(provider::OllamaProvider, model::String)
     info = show(provider, model)
-    haskey(info, :capabilities) || return Symbol[]
-    return Symbol.(info[:capabilities])
+    haskey(info, "capabilities") || return Symbol[]
+    return Symbol.(info["capabilities"])
 end
 
 is_decision_model(provider::OllamaProvider, model::String) =

@@ -40,7 +40,7 @@ function FlootyAbstract.speech(
     length(text) > 4096 && throw(ArgumentError("speech input exceeds Ollama limit of 4096 characters"))
     fmt = format in (:wav, :pcm) ? format : throw(ArgumentError("unsupported speech format: $format (use :wav or :pcm)"))
 
-    body = JSON3.write(Dict(
+    body = JSON.json(Dict(
         "model" => model,
         "input" => text,
         "voice" => voice,
@@ -91,7 +91,7 @@ sentinel voice and parse that hint, falling back to `["default"]`.
 """
 function FlootyAbstract.speech_voices(provider::OllamaProvider, model::String)
     supports_speech(provider, model) || return String[]
-    body = JSON3.write(Dict(
+    body = JSON.json(Dict(
         "model" => model,
         "input" => "x",
         "voice" => OLLAMA_SPEECH_PROBE_VOICE,

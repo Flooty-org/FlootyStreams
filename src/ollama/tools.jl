@@ -1,7 +1,7 @@
 using FlootyAbstract
 using FlootyBase: ToolParameter
 using OrderedCollections
-using JSON3
+using JSON
 
 # Build OllamaTool from AbstractTool using FlootySessions interface
 function FlootyAbstract.build_tool(tool::AbstractTool, provider::OllamaProvider)
@@ -43,10 +43,9 @@ end
 
 # Custom serialization for OllamaFunction to output OrderedDict format
 # that Ollama API expects
-# Note: StructType is already defined in types.jl as StructTypes.Struct()
 # We override lower/construct for custom serialization
 
-function StructTypes.lower(x::OllamaFunction)
+function StructUtils.lower(x::OllamaFunction)
     OrderedDict{String,Any}(
         "name" => x.name,
         "description" => x.description,
@@ -54,7 +53,7 @@ function StructTypes.lower(x::OllamaFunction)
     )
 end
 
-function StructTypes.construct(::Type{OllamaFunction}, x::OrderedDict{String,Any})
+function StructUtils.lift(::Type{OllamaFunction}, x::OrderedDict{String,Any})
     # Extract ToolParameter vector from the dict format
     params_dict = get(x, "parameters", OrderedDict{String,Any}())
     props = get(params_dict, "properties", OrderedDict{String,Any}())

@@ -12,7 +12,7 @@
 
 using Base: ReentrantLock, time, lock, haskey, delete!, empty!
 
-const DEFAULT_CACHE_TTL = 60  # seconds
+const DEFAULT_CACHE_TTL = 5  # seconds
 
 """Internal cache entry storing models and the timestamp they were cached."""
 struct ModelCacheEntry

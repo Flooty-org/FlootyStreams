@@ -11,7 +11,6 @@ mutable struct ChutesProvider <: OpenAICompatibleProvider
     end
 end
 
-StructTypes.StructType(::Type{ChutesProvider}) = StructTypes.Mutable()
 
 FlootyAbstract.provider_name(provider::ChutesProvider) = :chutes
 
@@ -84,7 +83,7 @@ function chat(provider::ChutesProvider, messages::Vector{OpenAIMessage},
         return Channel{ChatCompletionChunk}(Inf) do ch
             try
                 HTTP.open("POST", url, headers=headers; connect_timeout=Int(provider.timeout), readtimeout=Int(provider.timeout)) do jsonstream
-                    write(jsonstream, JSON3.write(request))
+                    write(jsonstream, JSON.json(request; omit_null = true))
                     closewrite(jsonstream)
                     HTTP.startread(jsonstream)
                     
@@ -105,8 +104,8 @@ function chat(provider::ChutesProvider, messages::Vector{OpenAIMessage},
                             end
                             
                             try
-                                chunk_data = JSON3.read(data_str)
-                                put!(ch, JSON3.read(JSON3.write(chunk_data), ChatCompletionChunk))
+                                chunk_data = JSON.parse(data_str; dicttype = Dict{String,Any})
+                                put!(ch, JSON.parse(JSON.json(chunk_data), ChatCompletionChunk))
                             catch e
                                 @debug "Failed to parse SSE chunk" error=e
                             end
@@ -120,13 +119,13 @@ function chat(provider::ChutesProvider, messages::Vector{OpenAIMessage},
         end
     else
         response = try
-            HTTP.post(url, headers, JSON3.write(request); readtimeout=provider.timeout)
+            HTTP.post(url, headers, JSON.json(request; omit_null = true); readtimeout=provider.timeout)
         catch e
             if e isa HTTP.StatusError
                 error_body = String(e.response.body)
                 try
-                    error_json = JSON3.read(error_body)
-                    error_message = get(error_json, :error, error_body) |> x -> get(x, :message, error_body)
+                    error_json = JSON.parse(error_body; dicttype = Dict{String,Any})
+                    error_message = get(error_json, "error", error_body) |> x -> get(x, "message", error_body)
                     throw(OpenAIError(error_message, e.status, "api_error"))
                 catch
                     throw(OpenAIError(error_body, e.status, "unknown"))
@@ -141,8 +140,8 @@ function chat(provider::ChutesProvider, messages::Vector{OpenAIMessage},
             throw(OpenAIError(error_body, response.status, "api_error"))
         end
         
-        response_data = JSON3.read(String(response.body))
-        return JSON3.read(JSON3.write(response_data), ChatCompletionResponse)
+        response_data = JSON.parse(String(response.body); dicttype = Dict{String,Any})
+        return JSON.parse(JSON.json(response_data), ChatCompletionResponse)
     end
 end
 
@@ -161,14 +160,14 @@ function list(provider::ChutesProvider)
             return OpenAIModel[]
         end
         
-        data = JSON3.read(String(response.body))
+        data = JSON.parse(String(response.body); dicttype = Dict{String,Any})
         models = OpenAIModel[]
         
-        for m in get(data, :data, [])
+        for m in get(data, "data", [])
             push!(models, OpenAIModel(
                 m.id,
-                get(m, :object, "model"),
-                get(m, :created, 0),
+                get(m, "object", "model"),
+                get(m, "created", 0),
                 "chutes"
             ))
         end
