@@ -91,3 +91,38 @@ llamacpp_slots(p::LlamaCppProvider) = llamacpp_slots(LlamaCppNative(baseURL = p.
 llamacpp_metrics(p::LlamaCppProvider) = llamacpp_metrics(LlamaCppNative(baseURL = p.baseURL))
 llamacpp_tokenize(p::LlamaCppProvider, text::AbstractString) =
     llamacpp_tokenize(LlamaCppNative(baseURL = p.baseURL), text)
+
+# ─── Unified slot report (native llama-server OR FlootyHub) ───────────────────
+
+function _hub_model_slots(base::AbstractString; timeout::Integer = 5)
+    url = rstrip(String(base), '/') * "/api/model/slots"
+    try
+        r = HTTP.get(url; readtimeout = timeout * 1000, retry = false)
+        return r.status == 200 ? JSON.parse(String(r.body); dicttype = Dict{String,Any}) : nothing
+    catch
+        return nothing
+    end
+end
+
+"""
+    llamacpp_slot_report(baseURL = LLAMACPP_BASE_URL[]; timeout = 3)
+
+Unified engine report that combines the best of both surfaces:
+  * a real `llama-server` → native `/props` + `/slots` + `/health`;
+  * otherwise (e.g. FlootyHub) → its `/api/model/slots`.
+Never throws; returns a dict describing which backend answered.
+"""
+function llamacpp_slot_report(baseURL::AbstractString = String(LLAMACPP_BASE_URL[]);
+                              timeout::Integer = 3)
+    n = LlamaCppNative(baseURL = baseURL, timeout = timeout)
+    props = llamacpp_props(n)
+    slots = llamacpp_slots(n)
+    if props === nothing && slots === nothing
+        hub = _hub_model_slots(String(baseURL); timeout = timeout)
+        return Dict{String,Any}("backend" => "hub", "available" => hub !== nothing,
+                                "data" => hub)
+    end
+    return Dict{String,Any}("backend" => "llama-server", "available" => true,
+                            "health" => llamacpp_health(n),
+                            "props" => props, "slots" => slots)
+end

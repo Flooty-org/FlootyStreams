@@ -51,7 +51,7 @@ include("router/interface.jl")
 
 export create_stream
 export OllamaMessage, OllamaError, OllamaTool, OllamaToolCall, ImageAttachment, ImageData, OllamaProvider, LlamaCppProvider, LLAMACPP_BASE_URL, set_llamacpp_base_url!
-export LlamaCppNative, llamacpp_health, llamacpp_props, llamacpp_slots, llamacpp_metrics, llamacpp_tokenize
+export LlamaCppNative, llamacpp_health, llamacpp_props, llamacpp_slots, llamacpp_metrics, llamacpp_tokenize, llamacpp_slot_report
 export OllamaModel
 export OllamaSpeechResponse
 export SystemOneRequest, SystemOneResponse, SystemOneUsage
