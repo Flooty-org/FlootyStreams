@@ -201,3 +201,25 @@ function FlootyStreams.systemone(p::RouterProvider, model::String, state, questi
     return FlootyStreams.systemone(prov, target, state, questions;
                                    images = images, keep_alive = keep_alive)
 end
+
+# Raw systemone (node path): forward the request dict to the owning backend and
+# return the raw answer dict, bypassing client-side typed validation.
+function FlootyStreams.systemone_raw(p::RouterProvider, model::String,
+                                     payload::AbstractDict)
+    backend, target = _router_target(p, model)
+    if backend === :local
+        prov = p.local_provider
+        prov === nothing && error("Router has no local provider for model $model")
+        prov isa OpenAIProvider ||
+            error("local provider does not support systemone")
+        body = Dict{String,Any}(payload)
+        body["model"] = target
+        url = string(prov.baseURL, "/systemone")
+        resp = HTTP.post(url, _openai_headers(prov), JSON.json(body);
+                         readtimeout = prov.timeout * 1000, retry = false)
+        return JSON.parse(String(resp.body); dicttype = Dict{String,Any})
+    end
+    prov = p.remote_provider
+    prov === nothing && error("Router has no remote provider for model $model")
+    return FlootyStreams.systemone_raw(prov, target, payload)
+end

@@ -955,3 +955,28 @@ function FlootyStreams.systemone(p::FlootyComputeProvider, model::String, state,
     end
     return _parse_systemone_response(JSON.parse(raw; dicttype = Dict{String,Any}))
 end
+
+# Raw systemone over P2P: forward the request dict to the peer's /v1/systemone.
+function FlootyStreams.systemone_raw(p::FlootyComputeProvider, model::String,
+                                     payload::AbstractDict)
+    p.nodeRunning || FlootyStreams.start_provider(p)
+    peer, remote_model = _select_peer(p, model)
+    if peer === nothing
+        peer_id, _ = _split_peer_model(model)
+        if peer_id !== nothing
+            deadline = time() + 20.0
+            while peer === nothing && time() < deadline
+                sleep(1.0)
+                peer, remote_model = _select_peer(p, model)
+            end
+        end
+    end
+    peer === nothing && error("No FlootyCompute peer available for model $model")
+    body = Dict{String,Any}(payload)
+    body["model"] = remote_model
+    body["__path"] = "/v1/systemone"
+    raw = lock(PEER_CALL_LOCK) do
+        FlootyCompute.sendInferenceJson(peer.peer_id, JSON.json(body))
+    end
+    return JSON.parse(raw; dicttype = Dict{String,Any})
+end
