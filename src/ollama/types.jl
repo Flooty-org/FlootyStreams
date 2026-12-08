@@ -1,5 +1,4 @@
-import StructTypes
-using JSON3
+using JSON
 using OrderedCollections
 using Base64
 
@@ -12,14 +11,13 @@ mutable struct OllamaProvider <: AbstractLLMProvider
     timeout::Int64
     api_key::Union{String,Nothing}
 
-    function OllamaProvider(; baseURL::String="http://localhost:11434", timeout::Int64=120,
+    function OllamaProvider(; baseURL::String="http://127.0.0.1:11434", timeout::Int64=120,
                             apiKey::Union{AbstractString,Nothing}=nothing)
         key = apiKey === nothing ? nothing : String(strip(apiKey))
         new(rstrip(baseURL, '/'), timeout, (key === nothing || isempty(key)) ? nothing : key)
     end
 end
 
-StructTypes.StructType(::Type{OllamaProvider}) = StructTypes.Mutable()
 
 # Core type definitions for OllamaJL
 
@@ -33,7 +31,6 @@ struct OllamaError <: AbstractFlootyError
     status::Int
 end
 
-StructTypes.StructType(::Type{OllamaError}) = StructTypes.Struct()
 
 Base.show(io::IO, e::OllamaError) = print(io, "OllamaError($(e.status)): $(e.message)")
 
@@ -43,15 +40,34 @@ struct OllamaFunction <: AbstractProviderObject
     parameters::Vector{ToolParameter}
 end
 
-StructTypes.StructType(::Type{OllamaFunction}) = StructTypes.CustomStruct()
-
-struct OllamaTool <: AbstractTool
-    type::String
-    function_::OllamaFunction
+function _lift_ollama_function(x)
+    x isa OllamaFunction && return x
+    d = x isa AbstractDict ? x : Dict{String,Any}()
+    params = get(d, "parameters", nothing)
+    pts = ToolParameter[]
+    if params isa AbstractDict
+        props = get(params, "properties", Dict{String,Any}())
+        req = get(params, "required", String[])
+        for (n, info) in pairs(props)
+            info_d = info isa AbstractDict ? info : Dict{String,Any}()
+            push!(pts, ToolParameter(
+                String(n),
+                String(get(info_d, "type", "string")),
+                String(get(info_d, "description", ""));
+                required = String(n) in req,
+            ))
+        end
+    elseif params isa AbstractVector
+        append!(pts, params)
+    end
+    OllamaFunction(String(get(d, "name", "")), String(get(d, "description", "")), pts)
 end
 
-StructTypes.StructType(::Type{OllamaTool}) = StructTypes.Struct()
-StructTypes.names(::Type{OllamaTool}) = ((:function_, :function),)
+StructUtils.@tags struct OllamaTool <: AbstractTool
+    type::String
+    function_::OllamaFunction &(json=(name="function",),)
+end
+
 
 FlootyAbstract.tool_name(tool::OllamaTool) = tool.function_.name
 FlootyAbstract.tool_description(tool::OllamaTool) = tool.function_.description
@@ -62,15 +78,44 @@ struct OllamaToolCallFunction <: AbstractProviderObject
     arguments::Dict{String,Any}
 end
 
-StructTypes.StructType(::Type{OllamaToolCallFunction}) = StructTypes.Struct()
 
-struct OllamaToolCall <: AbstractToolCall
-    function_::OllamaToolCallFunction
+StructUtils.@tags struct OllamaToolCall <: AbstractToolCall
+    function_::OllamaToolCallFunction &(json=(name="function",),)
     id::Union{String,Nothing}
 end
 
-StructTypes.StructType(::Type{OllamaToolCall}) = StructTypes.Struct()
-StructTypes.names(::Type{OllamaToolCall}) = ((:function_, :function),)
+StructUtils.lower(x::OllamaTool) = Dict{String,Any}(
+    "type" => x.type,
+    "function" => x.function_,
+)
+
+function StructUtils.lift(::Type{OllamaTool}, x::AbstractDict)
+    f = get(x, "function", get(x, "function_", nothing))
+    return OllamaTool(String(get(x, "type", "function")), _lift_ollama_function(f))
+end
+
+StructUtils.lower(x::OllamaToolCall) = Dict{String,Any}(
+    "function" => Dict{String,Any}(
+        "name" => x.function_.name,
+        "arguments" => x.function_.arguments,
+    ),
+    "id" => x.id,
+)
+
+function StructUtils.lift(::Type{OllamaToolCall}, x::AbstractDict)
+    f = get(x, "function", get(x, "function_", nothing))
+    f = f isa AbstractDict ? f : Dict{String,Any}()
+    name = String(get(f, "name", "unknown"))
+    args = get(f, "arguments", Dict{String,Any}())
+    if args isa AbstractString
+        args = try JSON.parse(args; dicttype = Dict{String,Any}) catch _ Dict{String,Any}() end
+    end
+    args_dict = args isa AbstractDict ?
+        Dict{String,Any}(String(k) => v for (k, v) in pairs(args)) : Dict{String,Any}()
+    id = get(x, "id", nothing)
+    return OllamaToolCall(OllamaToolCallFunction(name, args_dict),
+                          id === nothing ? nothing : String(id))
+end
     
     # Constructor from Dict (e.g., from JSON.parse)
     function OllamaToolCall(data::Dict)
@@ -114,11 +159,9 @@ end
 ImageData(path::String) = ImageData(path, Base64.base64encode(read(path)))
 
 # Serialization: ImageData serializes as base64 string (just the data)
-StructTypes.StructType(::Type{ImageData}) = StructTypes.StringType()
-StructTypes.lower(img::ImageData) = img.data
+StructUtils.lower(img::ImageData) = img.data
+StructUtils.lift(::Type{ImageData}, x::AbstractString) = ImageData("", String(x))
 
-# Deserialization: JSON string -> ImageData (empty path, just base64 data)
-StructTypes.construct(::Type{ImageData}, s::String) = ImageData("", s)
 
 Base.string(img::ImageData) = img.data
 
@@ -147,7 +190,7 @@ function get_image_data(att::ImageAttachment)
     att._data[]
 end
 
-@kwdef struct OllamaMessage <: AbstractMessage
+StructUtils.@kwdef struct OllamaMessage <: AbstractMessage
     role::String = "user"
     content::Union{String, Nothing} = nothing
     thinking::Union{String, Nothing} = nothing
@@ -158,9 +201,12 @@ end
     _type::String = "OllamaMessage"
 end
 
-StructTypes.StructType(::Type{OllamaMessage}) = StructTypes.Struct()
-StructTypes.omitempties(::Type{OllamaMessage}) = (:content, :thinking, :images, :tool_calls, :tool_name, :tool_call_id)
-StructTypes.defaults(::Type{OllamaMessage}) = (role = "user", _type = "OllamaMessage")
+StructUtils.fielddefaults(::StructUtils.StructStyle, ::Type{OllamaMessage}) = (
+    role = "user", content = nothing, thinking = nothing, images = nothing,
+    tool_calls = nothing, tool_name = nothing, tool_call_id = nothing,
+    _type = "OllamaMessage",
+)
+
 
 # Request Types
 @kwdef struct GenerateRequest <: OllamaRequest
@@ -176,8 +222,6 @@ StructTypes.defaults(::Type{OllamaMessage}) = (role = "user", _type = "OllamaMes
     images::Union{Vector{ImageData}, Nothing} = nothing
 end
 
-StructTypes.StructType(::Type{GenerateRequest}) = StructTypes.Struct()
-StructTypes.omitempties(::Type{GenerateRequest}) = (:prompt, :system, :template, :context, :raw, :format, :options, :images)
 
 @kwdef struct ChatRequest <: OllamaRequest
     model::String = "llama3.2"
@@ -188,8 +232,6 @@ StructTypes.omitempties(::Type{GenerateRequest}) = (:prompt, :system, :template,
     tools::Union{Vector{OllamaTool}, Nothing} = nothing
 end
 
-StructTypes.StructType(::Type{ChatRequest}) = StructTypes.Struct()
-StructTypes.omitempties(::Type{ChatRequest}) = (:format, :options, :tools)
 
 @kwdef struct GenerateResponse <: OllamaResponse
     response::Union{String, Nothing} = nothing
@@ -206,8 +248,6 @@ StructTypes.omitempties(::Type{ChatRequest}) = (:format, :options, :tools)
     eval_duration::Union{Int, Nothing} = nothing
 end
 
-StructTypes.StructType(::Type{GenerateResponse}) = StructTypes.Struct()
-StructTypes.omitempties(::Type{GenerateResponse}) = (:model, :created_at, :total_duration, :load_duration, :prompt_eval_count, :prompt_eval_duration, :eval_count, :eval_duration)
 
 struct ChatResponse <: OllamaResponse
     message::OllamaMessage
@@ -221,8 +261,6 @@ struct ChatResponse <: OllamaResponse
     eval_duration::Union{Int, Nothing}
 end
 
-StructTypes.StructType(::Type{ChatResponse}) = StructTypes.Struct()
-StructTypes.omitempties(::Type{ChatResponse}) = (:model, :created_at, :total_duration, :load_duration, :prompt_eval_count, :eval_count, :eval_duration)
 
 FlootyAbstract.response_message(response::ChatResponse) = response.message
 
@@ -232,16 +270,12 @@ FlootyAbstract.response_message(response::ChatResponse) = response.message
     options::Union{Dict{String,Any}, Nothing} = nothing
 end
 
-StructTypes.StructType(::Type{EmbedRequest}) = StructTypes.Struct()
-StructTypes.omitempties(::Type{EmbedRequest}) = (:options,)
 
 struct EmbedResponse <: OllamaResponse
     embeddings::Vector{Vector{Float64}}
     model::Union{String, Nothing}
 end
 
-StructTypes.StructType(::Type{EmbedResponse}) = StructTypes.Struct()
-StructTypes.omitempties(::Type{EmbedResponse}) = (:model,)
 
 @kwdef struct ModelDetails
     parent_model::String = ""
@@ -252,8 +286,6 @@ StructTypes.omitempties(::Type{EmbedResponse}) = (:model,)
     quantization_level::String = ""
 end
 
-StructTypes.StructType(::Type{ModelDetails}) = StructTypes.Struct()
-StructTypes.omitempties(::Type{ModelDetails}) = (:families,)
 
 @kwdef struct OllamaModel <: AbstractModel
     name::String
@@ -267,8 +299,6 @@ StructTypes.omitempties(::Type{ModelDetails}) = (:families,)
     capabilities::Union{Vector{Symbol}, Nothing} = nothing
 end
 
-StructTypes.StructType(::Type{OllamaModel}) = StructTypes.Struct()
-StructTypes.omitempties(::Type{OllamaModel}) = (:capabilities, :remote_model, :remote_host)
 
 FlootyAbstract.model_name(model::OllamaModel) = model.name
 FlootyAbstract.model_provider(model::OllamaModel) = :ollama
@@ -309,13 +339,11 @@ struct WebSearchResult <: AbstractProviderObject
     content::String
 end
 
-StructTypes.StructType(::Type{WebSearchResult}) = StructTypes.Struct()
 
 struct WebSearchResponse <: OllamaResponse
     results::Vector{WebSearchResult}
 end
 
-StructTypes.StructType(::Type{WebSearchResponse}) = StructTypes.Struct()
 
 struct WebFetchResponse <: OllamaResponse
     title::String
@@ -323,16 +351,16 @@ struct WebFetchResponse <: OllamaResponse
     links::Vector{String}
 end
 
-StructTypes.StructType(::Type{WebFetchResponse}) = StructTypes.Struct()
 
 
-# LlamaCpp provider: FlootyHub is Ollama-compatible, so reuse OllamaProvider.
-const LlamaCppProvider = OllamaProvider
+# NOTE: `LlamaCppProvider` is a real OpenAI-compatible provider (defined in
+# openai/types.jl). FlootyHub serves `/v1/chat/completions`; it is NOT routed
+# through the Ollama `/api/chat` NDJSON surface.
 
 # LlamaCpp (FlootyHub) base URL registry. FlootyHub sets this when it serves;
 # Flooty reads it via create_provider_instance(:llamacpp) without importing
 # FlootyHub (avoids circular dependency).
-const LLAMACPP_BASE_URL = Ref{String}("http://localhost:11434")
+const LLAMACPP_BASE_URL = Ref{String}("http://127.0.0.1:11434")
 function set_llamacpp_base_url!(url::AbstractString)
     s = String(url)
     endswith(s, "/") && (s = chop(s))

@@ -1,7 +1,7 @@
 using HTTP
 using JSON
 
-const OpenAIHTTPProvider = Union{OpenAIProvider, OpenRouterProvider}
+const OpenAIHTTPProvider = Union{OpenAIProvider, OpenRouterProvider, LlamaCppProvider}
 
 function _openai_headers(provider::OpenAIHTTPProvider)
     headers = [
@@ -30,20 +30,21 @@ function _request(provider::OpenAIHTTPProvider, method::String, endpoint::String
                     closewrite(jsonstream)
                     r = startread(jsonstream)
                     while !eof(jsonstream)
-                        line = readline(jsonstream)
+                        line = strip(readline(jsonstream))
                         isempty(line) && continue
-                        # Handle SSE format: "data: {...}"
-                        if startswith(line, "data: ")
-                            data_str = strip(line[7:end])
-                            if data_str == "[DONE]"
-                                break
-                            end
-                            try
-                                data = JSON.parse(data_str; dicttype = Dict{String,Any})
-                                put!(channel, data)
-                            catch e
-                                @warn "Failed to parse SSE data: $data_str" exception=e
-                            end
+                        # SSE frames may be "data: {...}" (with or without the
+                        # space) or, for some proxies, bare NDJSON lines.
+                        data_str = startswith(line, "data:") ? strip(line[6:end]) : line
+                        (isempty(data_str) || data_str == "[DONE]") && continue
+                        # Ignore non-JSON SSE fields (event:/id:/comments).
+                        startswith(data_str, "event:") && continue
+                        startswith(data_str, "id:") && continue
+                        startswith(data_str, ":") && continue
+                        try
+                            data = JSON.parse(data_str; dicttype = Dict{String,Any})
+                            put!(channel, data)
+                        catch e
+                            @debug "openai stream: skipping non-JSON line" line = data_str exception = e
                         end
                     end
                 end
@@ -101,17 +102,8 @@ function chat(provider::OpenAIHTTPProvider, messages::Vector{OpenAIMessage},
     if stream
         response = _request(provider, "POST", "/chat/completions", request, stream=true)
         return Channel{ChatCompletionChunk}(Inf) do ch
-            try
-                for chunk in response
-                    put!(ch, JSON.parse(JSON.json(chunk), ChatCompletionChunk))
-                end
-            finally
-                if response isa Channel
-                    try
-                        close(response)
-                    catch
-                    end
-                end
+            for chunk in response
+                put!(ch, JSON.parse(JSON.json(chunk), ChatCompletionChunk))
             end
         end
     else

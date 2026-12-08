@@ -177,8 +177,8 @@ end
 
 
 function _openai_message_from_ollama(msg::OllamaMessage)
-    calls = OpenAIToolCall[]
-    if msg.tool_calls !== nothing
+    calls = if msg.tool_calls !== nothing && !isempty(msg.tool_calls)
+        OpenAIToolCall[]
         for call in msg.tool_calls
             args = call.function_.arguments
             args_json = args isa AbstractString ? String(args) : JSON.json(args)
@@ -186,18 +186,20 @@ function _openai_message_from_ollama(msg::OllamaMessage)
             push!(calls, OpenAIToolCall(
                 call.id === nothing ? "" : String(call.id), "function", fn))
         end
+        isempty(calls) ? nothing : calls
+    else
+        nothing
     end
     return OpenAIMessage(
         role = String(msg.role),
         content = msg.content isa String ? msg.content : nothing,
-        reasoning_content = msg.thinking,
-        tool_calls = isempty(calls) ? nothing : calls,
+        tool_calls = calls,
     )
 end
 
 function _ollama_message_from_openai(msg::OpenAIMessage)
-    calls = OllamaToolCall[]
-    if msg.tool_calls !== nothing
+    calls = if msg.tool_calls !== nothing && !isempty(msg.tool_calls)
+        OllamaToolCall[]
         for call in msg.tool_calls
             args = call.function_.arguments
             if args isa AbstractString
@@ -209,12 +211,14 @@ function _ollama_message_from_openai(msg::OpenAIMessage)
                 OllamaToolCallFunction(String(call.function_.name), args_dict),
                 call.id === nothing ? nothing : String(call.id)))
         end
+        isempty(calls) ? nothing : calls
+    else
+        nothing
     end
     return OllamaMessage(
         role = String(msg.role),
         content = msg.content isa String ? msg.content : nothing,
-        thinking = msg.reasoning_content,
-        tool_calls = isempty(calls) ? nothing : calls,
+        tool_calls = calls,
     )
 end
 
@@ -237,37 +241,23 @@ function _ollama_response_from_openai(resp::ChatCompletionResponse, model::Abstr
     )
 end
 
-function _ollama_tool_call_from_openai(call::OpenAIToolCall)
-    fn = call.function_
-    args = fn.arguments
-    if args isa AbstractString
-        args = try
-            JSON.parse(args; dicttype = Dict{String,Any})
-        catch
-            Dict{String,Any}()
-        end
-    end
-    args_dict = args isa AbstractDict ?
-        Dict{String,Any}(String(k) => v for (k, v) in pairs(args)) : Dict{String,Any}()
-    return OllamaToolCall(OllamaToolCallFunction(String(fn.name), args_dict),
-                           call.id === nothing ? nothing : String(call.id))
-end
-
 function _ollama_response_from_openai(chunk::ChatCompletionChunk, model::AbstractString)
     isempty(chunk.choices) && return ChatResponse(
         OllamaMessage(role = "assistant", content = ""), String(model), "", false,
         nothing, nothing, nothing, nothing, nothing)
     choice = first(chunk.choices)
     delta = choice.delta
-    content = delta === nothing || delta.content === nothing ?
-              "" : String(delta.content)
-    reasoning = delta === nothing || delta.reasoning_content === nothing ?
-                nothing : String(delta.reasoning_content)
-    calls = delta === nothing || delta.tool_calls === nothing ? nothing :
-            OllamaToolCall[_ollama_tool_call_from_openai(tc) for tc in delta.tool_calls]
+    content = (delta === nothing || delta.content === nothing) ? "" : String(delta.content)
+    think = ""
+    if delta !== nothing
+        for v in (delta.reasoning_content, delta.reasoning, delta.thinking)
+            v === nothing || (think *= String(v))
+        end
+    end
     return ChatResponse(
-        OllamaMessage(role = "assistant", content = content, thinking = reasoning,
-                      tool_calls = calls),
+        OllamaMessage(role = "assistant",
+                      content = content,
+                      thinking = isempty(think) ? nothing : think),
         String(model), "", false,
         nothing, nothing, nothing, nothing, nothing)
 end
@@ -301,17 +291,8 @@ function FlootyStreams.chat(provider::OpenAIHTTPProvider,
                   tools = openai_tools, kwargs...)
     if stream
         return Channel{ChatResponse}(Inf) do ch
-            try
-                for chunk in result
-                    put!(ch, _ollama_response_from_openai(chunk, model))
-                end
-            finally
-                if result isa Channel
-                    try
-                        close(result)
-                    catch
-                    end
-                end
+            for chunk in result
+                put!(ch, _ollama_response_from_openai(chunk, model))
             end
         end
     end

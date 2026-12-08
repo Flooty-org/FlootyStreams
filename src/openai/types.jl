@@ -18,6 +18,26 @@ mutable struct OpenAIProvider <: OpenAICompatibleProvider
 end
 
 
+"""
+    LlamaCppProvider
+
+OpenAI-compatible provider for FlootyHub / llama.cpp models (`llamacpp:` picker
+names). It speaks `/v1/chat/completions` — never the Ollama `/api/chat` surface.
+The base URL is resolved from `LLAMACPP_BASE_URL` (set by FlootyHub/the node)
+unless one is supplied explicitly.
+"""
+mutable struct LlamaCppProvider <: OpenAICompatibleProvider
+    baseURL::String
+    apiKey::String
+    timeout::Int64
+
+    function LlamaCppProvider(; baseURL::String = "", apiKey::String = "",
+                              timeout::Int64 = 120)
+        base = isempty(strip(baseURL)) ? String(LLAMACPP_BASE_URL[]) : String(baseURL)
+        new(rstrip(base, '/'), apiKey, timeout)
+    end
+end
+
 mutable struct OpenRouterProvider <: OpenAICompatibleProvider
     baseURL::String
     apiKey::String
@@ -204,7 +224,6 @@ const OpenAIMessageContent = Union{String, Vector{<:AbstractProviderObject}}
 StructUtils.@kwdef struct OpenAIMessage <: AbstractMessage
     role::String = "user"
     content::Union{String, Vector{<:AbstractProviderObject}, Nothing} = nothing
-    reasoning_content::Union{String, Nothing} = nothing
     tool_calls::Union{Vector{OpenAIToolCall}, Nothing} = nothing
     tool_call_id::Union{String, Nothing} = nothing
     name::Union{String, Nothing} = nothing
@@ -212,9 +231,8 @@ StructUtils.@kwdef struct OpenAIMessage <: AbstractMessage
 end
 
 StructUtils.fielddefaults(::StructUtils.StructStyle, ::Type{OpenAIMessage}) = (
-    role = "user", content = nothing, reasoning_content = nothing,
-    tool_calls = nothing, tool_call_id = nothing, name = nothing,
-    _type = "OpenAIMessage",
+    role = "user", content = nothing, tool_calls = nothing,
+    tool_call_id = nothing, name = nothing, _type = "OpenAIMessage",
 )
 
 
@@ -257,17 +275,20 @@ end
 end
 
 
-# Delta content for streaming
+# Delta content for streaming. `reasoning_content`/`reasoning`/`thinking` carry
+# a reasoning model's deltas (qwen/DeepSeek/OpenRouter shapes).
 struct DeltaContent <: OpenAIObject
     role::Union{String, Nothing}
     content::Union{String, Nothing}
     reasoning_content::Union{String, Nothing}
+    reasoning::Union{String, Nothing}
+    thinking::Union{String, Nothing}
     tool_calls::Union{Vector{OpenAIToolCall}, Nothing}
 end
 
 StructUtils.fielddefaults(::StructUtils.StructStyle, ::Type{DeltaContent}) = (
     role = nothing, content = nothing, reasoning_content = nothing,
-    tool_calls = nothing,
+    reasoning = nothing, thinking = nothing, tool_calls = nothing,
 )
 
 
