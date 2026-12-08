@@ -41,7 +41,13 @@ function _request(provider::OllamaProvider, method::String, endpoint::String, bo
                         end
                     end
                     while !eof(jsonstream) && !done
-                        append!(pending, readavailable(jsonstream))
+                        chunk = try
+                            readavailable(jsonstream)
+                        catch err
+                            err isa EOFError && break
+                            rethrow()
+                        end
+                        append!(pending, chunk)
                         while !done
                             idx = findfirst(==(UInt8('\n')), pending)
                             idx === nothing && break

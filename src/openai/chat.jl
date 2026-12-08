@@ -30,16 +30,24 @@ function _request(provider::OpenAIHTTPProvider, method::String, endpoint::String
                     closewrite(jsonstream)
                     r = startread(jsonstream)
                     while !eof(jsonstream)
-                        line = strip(readline(jsonstream))
+                        line = try
+                            readline(jsonstream)
+                        catch err
+                            # A clean close after the last frame is normal, not an
+                            # error; only genuine failures should propagate.
+                            err isa EOFError && break
+                            rethrow()
+                        end
+                        line = strip(line)
                         isempty(line) && continue
                         # SSE frames may be "data: {...}" (with or without the
                         # space) or, for some proxies, bare NDJSON lines.
                         data_str = startswith(line, "data:") ? strip(line[6:end]) : line
-                        (isempty(data_str) || data_str == "[DONE]") && continue
+                        isempty(data_str) && continue
+                        data_str == "[DONE]" && break
                         # Ignore non-JSON SSE fields (event:/id:/comments).
-                        startswith(data_str, "event:") && continue
-                        startswith(data_str, "id:") && continue
-                        startswith(data_str, ":") && continue
+                        (startswith(data_str, "event:") || startswith(data_str, "id:") ||
+                         startswith(data_str, ":")) && continue
                         try
                             data = JSON.parse(data_str; dicttype = Dict{String,Any})
                             put!(channel, data)
