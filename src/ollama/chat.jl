@@ -28,6 +28,18 @@ function _request(provider::OllamaProvider, method::String, endpoint::String, bo
                     # complete line is available instead of parsing each read.
                     pending = UInt8[]
                     done = false
+                    parse_line(s::AbstractString) = begin
+                        s = strip(String(s))
+                        startswith(s, "data:") && (s = strip(s[6:end]))
+                        (isempty(s) || s == "[DONE]") && return nothing
+                        try
+                            obj = JSON.parse(s; dicttype = Dict{String,Any})
+                            return obj isa AbstractDict ? obj : nothing
+                        catch err
+                            @debug "ollama stream: skipping non-JSON line" line = s exception = err
+                            return nothing
+                        end
+                    end
                     while !eof(jsonstream) && !done
                         append!(pending, readavailable(jsonstream))
                         while !done
@@ -35,14 +47,15 @@ function _request(provider::OllamaProvider, method::String, endpoint::String, bo
                             idx === nothing && break
                             line = String(pending[1:(idx - 1)])
                             deleteat!(pending, 1:idx)
-                            isempty(strip(line)) && continue
-                            c = JSON.parse(line; dicttype = Dict{String,Any})
-                            put!(channel, c)  # Use synchronous put! instead of @async
-                            done = c.done == true
+                            c = parse_line(line)
+                            c === nothing && continue
+                            put!(channel, c)
+                            done = get(c, "done", false) === true
                         end
                     end
-                    if !done && !isempty(strip(String(pending)))
-                        put!(channel, JSON.parse(String(pending); dicttype = Dict{String,Any}))
+                    if !done
+                        c = parse_line(String(pending))
+                        c === nothing || put!(channel, c)
                     end
                 end
             end
@@ -112,17 +125,8 @@ function chat(provider::OllamaProvider, messages::Vector{OllamaMessage},
     if stream
         response = _request(provider, "POST", "/api/chat", request, stream=true)
         return Channel{ChatResponse}(Inf) do ch
-            try
-                for i in response
-                    put!(ch, JSON.parse(JSON.json(i), ChatResponse))  # Use synchronous put! instead of @async
-                end
-            finally
-                if response isa Channel
-                    try
-                        close(response)
-                    catch
-                    end
-                end
+            for i in response
+                put!(ch, JSON.parse(JSON.json(i), ChatResponse))  # Use synchronous put! instead of @async
             end
         end
     else
