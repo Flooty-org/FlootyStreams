@@ -353,18 +353,4 @@ end
 
 
 
-# NOTE: `LlamaCppProvider` is a real OpenAI-compatible provider (defined in
-# openai/types.jl). FlootyHub serves `/v1/chat/completions`; it is NOT routed
-# through the Ollama `/api/chat` NDJSON surface.
-
-# LlamaCpp (FlootyHub) base URL registry. FlootyHub sets this when it serves;
-# Flooty reads it via create_provider_instance(:llamacpp) without importing
-# FlootyHub (avoids circular dependency).
-const LLAMACPP_BASE_URL = Ref{String}("http://127.0.0.1:11434")
-function set_llamacpp_base_url!(url::AbstractString)
-    s = String(url)
-    endswith(s, "/") && (s = chop(s))
-    endswith(s, "/v1") && (s = s[1:end-3])
-    LLAMACPP_BASE_URL[] = s
-    return s
-end
+# llama.cpp provider + LLAMACPP_BASE_URL live in llamacpp/ (not Ollama).

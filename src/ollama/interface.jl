@@ -21,7 +21,7 @@ FlootyAbstract.create_attachments(provider::OllamaProvider, paths::Vector{String
     [ImageAttachment(path, mime) for (path, mime) in zip(paths, mime_types)]
 
 function FlootyAbstract.create_provider_instance(::Val{:ollama}; config::Dict{Symbol, Any} = Dict{Symbol, Any}())
-    baseURL = get(config, :baseURL, "http://localhost:11434")
+    baseURL = get(config, :baseURL, "http://127.0.0.1:11434")
     timeout = get(config, :timeout, 120)
     api_key = get(config, :apiKey, get(config, :api_key, nothing))
     return OllamaProvider(; baseURL = baseURL, timeout = timeout, apiKey = api_key)
@@ -32,7 +32,7 @@ FlootyAbstract.provider_name(provider::OllamaProvider) = :ollama
 FlootyAbstract.list_provider_models(provider::OllamaProvider) = list(provider).models
 
 function FlootyAbstract.list_provider_models(::Val{:ollama}, config::Dict{Symbol,Any})
-    baseURL = get(config, :baseURL, "http://localhost:11434")
+    baseURL = get(config, :baseURL, "http://127.0.0.1:11434")
     timeout = get(config, :timeout, 120)
     api_key = get(config, :apiKey, get(config, :api_key, nothing))
     ttl = get(config, :cache_ttl, DEFAULT_CACHE_TTL)
@@ -84,4 +84,4 @@ function FlootyAbstract.chat_stream(provider::OllamaProvider, model::String, mes
     chat(provider, ollama_messages, model, stream, format, options, ollama_tools)
 end
 
-FlootyAbstract.create_provider_instance(::Val{:llamacpp}; config::Dict{Symbol, Any} = Dict{Symbol, Any}()) = LlamaCppProvider(baseURL = LLAMACPP_BASE_URL[])
+# llamacpp provider factory lives in llamacpp/interface.jl (not Ollama).

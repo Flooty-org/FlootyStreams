@@ -18,25 +18,7 @@ mutable struct OpenAIProvider <: OpenAICompatibleProvider
 end
 
 
-"""
-    LlamaCppProvider
-
-OpenAI-compatible provider for FlootyHub / llama.cpp models (`llamacpp:` picker
-names). It speaks `/v1/chat/completions` — never the Ollama `/api/chat` surface.
-The base URL is resolved from `LLAMACPP_BASE_URL` (set by FlootyHub/the node)
-unless one is supplied explicitly.
-"""
-mutable struct LlamaCppProvider <: OpenAICompatibleProvider
-    baseURL::String
-    apiKey::String
-    timeout::Int64
-
-    function LlamaCppProvider(; baseURL::String = "", apiKey::String = "",
-                              timeout::Int64 = 120)
-        base = isempty(strip(baseURL)) ? String(LLAMACPP_BASE_URL[]) : String(baseURL)
-        new(rstrip(base, '/'), apiKey, timeout)
-    end
-end
+# LlamaCppProvider lives in llamacpp/types.jl.
 
 mutable struct OpenRouterProvider <: OpenAICompatibleProvider
     baseURL::String

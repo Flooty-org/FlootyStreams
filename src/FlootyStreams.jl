@@ -2,7 +2,7 @@ module FlootyStreams
 
 using FlootyAbstract
 using FlootyBase
-using StructTypes
+using StructUtils
 
 # Provider lifecycle hooks (implemented per-provider). Providers with no
 # process to start (HTTP-only providers) are trivially "started".
@@ -27,12 +27,18 @@ include("ollama/interface.jl")
 # OpenAI
 include("openai/types.jl")
 include("openai/tools.jl")
+# llama.cpp / FlootyHub (OpenAI-compatible provider; own folder, not Ollama).
+include("llamacpp/types.jl")
+include("llamacpp/interface.jl")
 include("openai/chat.jl")
 include("openai/utils.jl")
 include("openai/interface.jl")
 
 # Chutes (OpenAI-compatible)
 include("openai/chutes.jl")
+
+# OpenRouter (OpenAI-compatible)
+include("openai/openrouter.jl")
 
 # FlootyCompute P2P (Rust/iroh via libflootycompute)
 include("flootycompute/types.jl")
@@ -54,7 +60,7 @@ export WebSearchResult, WebSearchResponse, WebFetchResponse, OllamaWebSearchProv
 export OpenAIMessage, OpenAIError, OpenAITool, OpenAIToolCall, OpenAIProvider
 export OpenAIModel
 export OpenAIFunction, OpenAITextContent, OpenAIImageContent, OpenAIImageUrl
-export ChutesProvider
+export ChutesProvider, OpenRouterProvider
 export FlootyComputeProvider, FlootyComputeModel, GLOBAL_FLOOTYCOMPUTE_PROVIDER, add_peer
 export RouterProvider, RouterModel
 export start_provider, stop_provider
