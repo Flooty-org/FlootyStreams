@@ -11,6 +11,9 @@ the hop. It never assumes the peer is running Ollama.
 import FlootyCompute
 
 const PEER_HEALTH_LOCK = ReentrantLock()
+# Roles advertised by each peer's models (name -> roles). Filled from
+# `flooty_get_peer_models` (the peer Hub's role tags).
+const PEER_MODEL_ROLES = Dict{String,Dict{String,Vector{String}}}()
 const PEER_CALL_LOCK = ReentrantLock()
 const PEER_NODES_CACHE = Ref{Union{Nothing,Dict{String,Any}}}(nothing)
 const PEER_NODES_AT = Ref(0.0)
@@ -90,6 +93,21 @@ function _refresh_peer_health!(p::FlootyComputeProvider)
             continue
         end
         models = String[String(m) for m in get(data, "model_names", String[])]
+        # Capture per-model roles if the peer advertises them.
+        rolesmap = Dict{String,Vector{String}}()
+        raw_models = get(data, "models", nothing)
+        if raw_models isa AbstractVector
+            for m in raw_models
+                m isa AbstractDict || continue
+                nm = String(get(m, "name", ""))
+                isempty(nm) && continue
+                rs = String[String(r) for r in get(m, "roles", String[]) if r isa AbstractString]
+                isempty(rs) || (rolesmap[nm] = rs)
+            end
+        end
+        lock(PEER_HEALTH_LOCK) do
+            PEER_MODEL_ROLES[String(id)] = rolesmap
+        end
         _record_peer_success(id, models)
     end
     lock(PEER_HEALTH_LOCK) do
@@ -979,4 +997,24 @@ function FlootyStreams.systemone_raw(p::FlootyComputeProvider, model::String,
         FlootyCompute.sendInferenceJson(peer.peer_id, JSON.json(body))
     end
     return JSON.parse(raw; dicttype = Dict{String,Any})
+end
+
+"""Roles a peer advertised for its models (name -> roles); empty when untagged."""
+function FlootyStreams.peer_model_roles(peer_id::AbstractString)
+    lock(PEER_HEALTH_LOCK) do
+        get(PEER_MODEL_ROLES, String(peer_id), Dict{String,Vector{String}}())
+    end
+end
+
+"""Announce this node's models WITH roles: `entries` is a vector of
+`(name, roles)` pairings (Dicts or NamedTuples). Backward compatible."""
+function FlootyStreams.announce_models!(p::FlootyComputeProvider, entries)
+    p.nodeRunning || return false
+    try
+        FlootyCompute.announceModelsJson(JSON.json(entries))
+        return true
+    catch err
+        @debug "[FlootyCompute] announce_models! failed" exception = err
+        return false
+    end
 end
