@@ -30,6 +30,7 @@ include("openai/tools.jl")
 # llama.cpp / FlootyHub (OpenAI-compatible provider; own folder, not Ollama).
 include("llamacpp/types.jl")
 include("llamacpp/interface.jl")
+include("llamacpp/native.jl")
 include("openai/chat.jl")
 include("openai/utils.jl")
 include("openai/interface.jl")
@@ -50,6 +51,7 @@ include("router/interface.jl")
 
 export create_stream
 export OllamaMessage, OllamaError, OllamaTool, OllamaToolCall, ImageAttachment, ImageData, OllamaProvider, LlamaCppProvider, LLAMACPP_BASE_URL, set_llamacpp_base_url!
+export LlamaCppNative, llamacpp_health, llamacpp_props, llamacpp_slots, llamacpp_metrics, llamacpp_tokenize
 export OllamaModel
 export OllamaSpeechResponse
 export SystemOneRequest, SystemOneResponse, SystemOneUsage
