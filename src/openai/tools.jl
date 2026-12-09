@@ -110,36 +110,47 @@ function parse_tool_block(block::AbstractString; id::Union{Nothing,AbstractStrin
     name = ""
     args = Dict{String,Any}()
 
-    m = match(Regex("<" * "function=([^>\\n]+)" * ">"), text)
+    # MiniCPM: <function name="x"><parameter name="k">v</parameter></function>
+    m = match(r"<function\s+name=[\"']([^\"']+)[\"']\s*>", text)
     if m !== nothing
         name = String(m.captures[1])
-        for pm in eachmatch(Regex("<" * "parameter=([^>\\n]+)" * ">\\s*(.*?)\\s*</parameter>", "s"), text)
+        for pm in eachmatch(r"<parameter\s+name=[\"']([^\"']+)[\"']\s*>(.*?)</parameter>"s, text)
             args[String(pm.captures[1])] = _tool_arg_value(String(pm.captures[2]))
         end
-    elseif startswith(text, "[") && endswith(text, "]")
-        inner = strip(text[2:end-1])
-        call = match(r"^([A-Za-z_][A-Za-z0-9_]*)\((.*)\)$"s, inner)
-        if call !== nothing
-            name = String(call.captures[1])
-            body = String(call.captures[2])
-            for pm in eachmatch(r"([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:'([^']*)'|\"([^\"]*)\"|([^,\s]+))", body)
-                key = String(pm.captures[1])
-                val = something(pm.captures[2], pm.captures[3], pm.captures[4], "")
-                args[key] = _tool_arg_value(String(val))
-            end
-        end
     else
-        parsed = try
-            JSON.parse(text; dicttype = Dict{String,Any})
-        catch
-            nothing
-        end
-        if parsed isa AbstractDict
-            fn = get(parsed, "function", parsed)
-            name = String(get(fn, "name", ""))
-            a = get(fn, "arguments", Dict{String,Any}())
-            args = a isa AbstractDict ? Dict{String,Any}(String(k) => v for (k, v) in pairs(a)) : Dict{String,Any}()
-            id === nothing && (id = get(parsed, "id", nothing))
+        m = match(Regex("<" * "function=([^>\\n]+)" * ">"), text)
+        if m !== nothing
+            name = String(m.captures[1])
+            for pm in eachmatch(Regex("<" * "parameter=([^>\\n]+)" * ">\\s*(.*?)\\s*</parameter>", "s"), text)
+                args[String(pm.captures[1])] = _tool_arg_value(String(pm.captures[2]))
+            end
+        elseif startswith(text, "[") && endswith(text, "]")
+            inner = strip(text[2:end-1])
+            call = match(r"^([A-Za-z_][A-Za-z0-9_]*)\((.*)\)$"s, inner)
+            if call !== nothing
+                name = String(call.captures[1])
+                body = String(call.captures[2])
+                for pm in eachmatch(r"([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:'([^']*)'|\"([^\"]*)\"|([^,\s]+))", body)
+                    key = String(pm.captures[1])
+                    val = something(pm.captures[2], pm.captures[3], pm.captures[4], "")
+                    args[key] = _tool_arg_value(String(val))
+                end
+            end
+        else
+            parsed = try
+                JSON.parse(text; dicttype = Dict{String,Any})
+            catch
+                nothing
+            end
+            if parsed isa AbstractDict
+                fn = get(parsed, "function", parsed)
+                name = String(get(fn, "name", ""))
+                a = get(fn, "arguments", Dict{String,Any}())
+                args = a isa AbstractDict ?
+                    Dict{String,Any}(String(k) => v for (k, v) in pairs(a)) :
+                    Dict{String,Any}()
+                id === nothing && (id = get(parsed, "id", nothing))
+            end
         end
     end
 
