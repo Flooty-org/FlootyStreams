@@ -3,11 +3,15 @@ using JSON
 
 const OpenAIHTTPProvider = Union{OpenAIProvider, OpenRouterProvider, LlamaCppProvider}
 
-function _openai_headers(provider::OpenAIHTTPProvider)
+function _openai_headers(provider::OpenAIHTTPProvider;
+                         client_id::Union{Nothing,AbstractString}=nothing)
     headers = [
         "Content-Type" => "application/json",
         "Authorization" => "Bearer $(provider.apiKey)"
     ]
+    if client_id !== nothing && !isempty(client_id)
+        push!(headers, "X-Flooty-Client-Id" => String(client_id))
+    end
     if provider isa OpenRouterProvider
         isempty(provider.siteUrl) || push!(headers, "HTTP-Referer" => provider.siteUrl)
         isempty(provider.siteName) || push!(headers, "X-Title" => provider.siteName)
@@ -16,9 +20,10 @@ function _openai_headers(provider::OpenAIHTTPProvider)
 end
 
 # Helper function to handle HTTP requests
-function _request(provider::OpenAIHTTPProvider, method::String, endpoint::String, body=nothing; stream::Bool=false)
+function _request(provider::OpenAIHTTPProvider, method::String, endpoint::String, body=nothing;
+                  stream::Bool=false, client_id::Union{Nothing,AbstractString}=nothing)
     url = string(provider.baseURL, endpoint)
-    headers = _openai_headers(provider)
+    headers = _openai_headers(provider; client_id)
     
     try
         if stream
@@ -93,6 +98,7 @@ function chat(provider::OpenAIHTTPProvider, messages::Vector{OpenAIMessage},
               tools::Union{Vector{OpenAITool}, Nothing}=nothing,
               tool_choice::Union{String, Nothing}=nothing,
               response_format::Union{Dict{String,Any}, Nothing}=nothing,
+              client_id::Union{Nothing,AbstractString}=nothing,
               kwargs...
 )
     request = ChatCompletionRequest(
@@ -108,14 +114,16 @@ function chat(provider::OpenAIHTTPProvider, messages::Vector{OpenAIMessage},
     )
 
     if stream
-        response = _request(provider, "POST", "/chat/completions", request, stream=true)
+        response = _request(provider, "POST", "/chat/completions", request;
+                            stream=true, client_id)
         return Channel{ChatCompletionChunk}(Inf) do ch
             for chunk in response
                 put!(ch, JSON.parse(JSON.json(chunk), ChatCompletionChunk))
             end
         end
     else
-        response_data = _request(provider, "POST", "/chat/completions", request)
+        response_data = _request(provider, "POST", "/chat/completions", request;
+                                 client_id)
         return JSON.parse(JSON.json(response_data), ChatCompletionResponse)
     end
 end

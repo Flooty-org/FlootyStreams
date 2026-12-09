@@ -290,7 +290,12 @@ function FlootyStreams.chat(provider::OpenAIHTTPProvider,
     openai_tools = tools === nothing ? nothing :
         [FlootyAbstract.build_tool(t, provider) for t in tools]
     kwargs = NamedTuple()
+    client_id = nothing
     if options !== nothing
+        # Client identity is transport metadata, not a model option. Remove it
+        # so downstream generation kwargs stay clean, and send it as a header.
+        client_id = get(options, "flooty_client_id", nothing)
+        client_id === nothing || (client_id = String(client_id))
         if haskey(options, "temperature")
             kwargs = merge(kwargs, (temperature = Float64(options["temperature"]),))
         end
@@ -305,7 +310,7 @@ function FlootyStreams.chat(provider::OpenAIHTTPProvider,
         kwargs = merge(kwargs, (response_format = response_format,))
     end
     result = chat(provider, openai_messages, String(model), stream;
-                  tools = openai_tools, kwargs...)
+                  tools = openai_tools, client_id, kwargs...)
     if stream
         return Channel{ChatResponse}(Inf) do ch
             pending_calls = OllamaToolCall[]
