@@ -114,7 +114,7 @@ function parse_tool_block(block::AbstractString; id::Union{Nothing,AbstractStrin
     m = match(r"<function\s+name=[\"']([^\"']+)[\"']\s*>", text)
     if m !== nothing
         name = String(m.captures[1])
-        for pm in eachmatch(r"<parameter\s+name=[\"']([^\"']+)[\"']\s*>(.*?)</parameter>"s, text)
+        for pm in eachmatch(r"<param(?:eter)?\s+name=[\"']([^\"']+)[\"']\s*>(.*?)</param(?:eter)?>"s, text)
             args[String(pm.captures[1])] = _tool_arg_value(String(pm.captures[2]))
         end
     else
