@@ -206,6 +206,7 @@ const OpenAIMessageContent = Union{String, Vector{<:AbstractProviderObject}}
 StructUtils.@kwdef struct OpenAIMessage <: AbstractMessage
     role::String = "user"
     content::Union{String, Vector{<:AbstractProviderObject}, Nothing} = nothing
+    reasoning_content::Union{String, Nothing} = nothing
     tool_calls::Union{Vector{OpenAIToolCall}, Nothing} = nothing
     tool_call_id::Union{String, Nothing} = nothing
     name::Union{String, Nothing} = nothing
@@ -213,7 +214,7 @@ StructUtils.@kwdef struct OpenAIMessage <: AbstractMessage
 end
 
 StructUtils.fielddefaults(::StructUtils.StructStyle, ::Type{OpenAIMessage}) = (
-    role = "user", content = nothing, tool_calls = nothing,
+    role = "user", content = nothing, reasoning_content = nothing, tool_calls = nothing,
     tool_call_id = nothing, name = nothing, _type = "OpenAIMessage",
 )
 

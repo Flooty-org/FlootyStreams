@@ -177,8 +177,8 @@ end
 
 
 function _openai_message_from_ollama(msg::OllamaMessage)
-    calls = if msg.tool_calls !== nothing && !isempty(msg.tool_calls)
-        OpenAIToolCall[]
+    calls = OpenAIToolCall[]
+    if msg.tool_calls !== nothing
         for call in msg.tool_calls
             args = call.function_.arguments
             args_json = args isa AbstractString ? String(args) : JSON.json(args)
@@ -186,20 +186,18 @@ function _openai_message_from_ollama(msg::OllamaMessage)
             push!(calls, OpenAIToolCall(
                 call.id === nothing ? "" : String(call.id), "function", fn))
         end
-        isempty(calls) ? nothing : calls
-    else
-        nothing
     end
     return OpenAIMessage(
         role = String(msg.role),
         content = msg.content isa String ? msg.content : nothing,
-        tool_calls = calls,
+        reasoning_content = msg.thinking,
+        tool_calls = isempty(calls) ? nothing : calls,
     )
 end
 
 function _ollama_message_from_openai(msg::OpenAIMessage)
-    calls = if msg.tool_calls !== nothing && !isempty(msg.tool_calls)
-        OllamaToolCall[]
+    calls = OllamaToolCall[]
+    if msg.tool_calls !== nothing
         for call in msg.tool_calls
             args = call.function_.arguments
             if args isa AbstractString
@@ -211,14 +209,12 @@ function _ollama_message_from_openai(msg::OpenAIMessage)
                 OllamaToolCallFunction(String(call.function_.name), args_dict),
                 call.id === nothing ? nothing : String(call.id)))
         end
-        isempty(calls) ? nothing : calls
-    else
-        nothing
     end
     return OllamaMessage(
         role = String(msg.role),
         content = msg.content isa String ? msg.content : nothing,
-        tool_calls = calls,
+        thinking = msg.reasoning_content,
+        tool_calls = isempty(calls) ? nothing : calls,
     )
 end
 
