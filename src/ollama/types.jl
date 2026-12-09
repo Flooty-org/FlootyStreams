@@ -333,24 +333,7 @@ end
 # Web Search Types
 # ═══════════════════════════════════════════════════════════════════════
 
-struct WebSearchResult <: AbstractProviderObject
-    title::String
-    url::String
-    content::String
-end
-
-
-struct WebSearchResponse <: OllamaResponse
-    results::Vector{WebSearchResult}
-end
-
-
-struct WebFetchResponse <: OllamaResponse
-    title::String
-    content::String
-    links::Vector{String}
-end
-
-
+# WebSearchResult, WebSearchResponse and WebFetchResponse live in websearch.jl
+# (they implement the FlootyAbstract search/fetch interfaces).
 
 # llama.cpp provider + LLAMACPP_BASE_URL live in llamacpp/ (not Ollama).
