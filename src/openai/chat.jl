@@ -119,6 +119,7 @@ function chat(provider::OpenAIHTTPProvider, messages::Vector{OpenAIMessage},
         return Channel{ChatCompletionChunk}(Inf) do ch
             try
                 for chunk in response
+                    Base.@cancel_check
                     put!(ch, JSON.parse(JSON.json(chunk), ChatCompletionChunk))
                 end
             finally

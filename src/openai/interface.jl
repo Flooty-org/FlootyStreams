@@ -317,6 +317,7 @@ function FlootyStreams.chat(provider::OpenAIHTTPProvider,
             emitted_done = false
             try
             for chunk in result
+                Base.@cancel_check
                 resp = _ollama_response_from_openai(chunk, model)
                 if resp.message.tool_calls !== nothing
                     append!(pending_calls, resp.message.tool_calls)
