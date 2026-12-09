@@ -77,3 +77,79 @@ function StructUtils.lift(::Type{OpenAIFunction}, x::OrderedDict{String,Any})
         return OpenAIFunction(name, get(x, "description", nothing), parameters, nothing)
     end
 end
+
+# ── raw tool-call payload parsing ──────────────────────────────────────────
+# Model backends emit raw channel payloads (FlootyLlamaCpp hands them up with
+# no protocol knowledge). This is the protocol layer: turn one raw payload
+# into an OpenAI-shaped tool call.
+
+function _tool_arg_value(raw::AbstractString)
+    text = strip(raw)
+    isempty(text) && return ""
+    structured = any(p -> startswith(text, p), ("{", "[", "\"")) ||
+                 text in ("true", "false", "null") || occursin(r"^-?[0-9]", text)
+    structured || return text
+    return try
+        JSON.parse(text; dicttype = Dict{String,Any})
+    catch
+        text
+    end
+end
+
+"""
+    parse_tool_block(block; id=nothing) -> Dict{String,Any}
+
+Parse one raw tool-call block into an OpenAI `tool_calls` entry. Supports
+Qwen's XML-ish `<function=name><parameter=key>value</parameter>` form, a JSON
+object, and the compact `[name(key='value', ...)]` form.
+"""
+function parse_tool_block(block::AbstractString; id::Union{Nothing,AbstractString}=nothing)
+    text = strip(String(block))
+    isempty(text) && return nothing
+
+    name = ""
+    args = Dict{String,Any}()
+
+    m = match(Regex("<" * "function=([^>\\n]+)" * ">"), text)
+    if m !== nothing
+        name = String(m.captures[1])
+        for pm in eachmatch(Regex("<" * "parameter=([^>\\n]+)" * ">\\s*(.*?)\\s*</parameter>", "s"), text)
+            args[String(pm.captures[1])] = _tool_arg_value(String(pm.captures[2]))
+        end
+    elseif startswith(text, "[") && endswith(text, "]")
+        inner = strip(text[2:end-1])
+        call = match(r"^([A-Za-z_][A-Za-z0-9_]*)\((.*)\)$"s, inner)
+        if call !== nothing
+            name = String(call.captures[1])
+            body = String(call.captures[2])
+            for pm in eachmatch(r"([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:'([^']*)'|\"([^\"]*)\"|([^,\s]+))", body)
+                key = String(pm.captures[1])
+                val = something(pm.captures[2], pm.captures[3], pm.captures[4], "")
+                args[key] = _tool_arg_value(String(val))
+            end
+        end
+    else
+        parsed = try
+            JSON.parse(text; dicttype = Dict{String,Any})
+        catch
+            nothing
+        end
+        if parsed isa AbstractDict
+            fn = get(parsed, "function", parsed)
+            name = String(get(fn, "name", ""))
+            a = get(fn, "arguments", Dict{String,Any}())
+            args = a isa AbstractDict ? Dict{String,Any}(String(k) => v for (k, v) in pairs(a)) : Dict{String,Any}()
+            id === nothing && (id = get(parsed, "id", nothing))
+        end
+    end
+
+    isempty(name) && return nothing
+    return Dict{String,Any}(
+        "id" => something(id, "call_" * string(time_ns())),
+        "type" => "function",
+        "function" => Dict{String,Any}(
+            "name" => name,
+            "arguments" => JSON.json(args),
+        ),
+    )
+end

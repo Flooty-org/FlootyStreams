@@ -69,6 +69,7 @@ export WebSearchResult, WebSearchResponse, WebFetchResponse, OllamaWebSearchProv
 export OpenAIMessage, OpenAIError, OpenAITool, OpenAIToolCall, OpenAIProvider
 export OpenAIModel
 export OpenAIFunction, OpenAITextContent, OpenAIImageContent, OpenAIImageUrl
+export parse_tool_block
 export ChutesProvider, OpenRouterProvider
 export FlootyComputeProvider, FlootyComputeModel, GLOBAL_FLOOTYCOMPUTE_PROVIDER, add_peer
 export RouterProvider, RouterModel

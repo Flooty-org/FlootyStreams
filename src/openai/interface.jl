@@ -245,17 +245,38 @@ function _ollama_response_from_openai(chunk::ChatCompletionChunk, model::Abstrac
     delta = choice.delta
     content = (delta === nothing || delta.content === nothing) ? "" : String(delta.content)
     think = ""
+    calls = OpenAIToolCall[]
     if delta !== nothing
         for v in (delta.reasoning_content, delta.reasoning, delta.thinking)
             v === nothing || (think *= String(v))
         end
+        # Tool calls are part of the provider wire format. The bridge must
+        # carry them into the Ollama-shaped message or the API layer re-emits
+        # an empty `tool_calls` list.
+        delta.tool_calls === nothing || append!(calls, delta.tool_calls)
     end
+    msg = _ollama_message_from_openai(OpenAIMessage(
+        role = "assistant",
+        content = content,
+        reasoning_content = isempty(think) ? nothing : think,
+        tool_calls = isempty(calls) ? nothing : calls))
+    # A terminal chunk must be marked done so the API layer can emit the
+    # required finish_reason (tool_calls when calls are present).
+    done = choice.finish_reason !== nothing
     return ChatResponse(
-        OllamaMessage(role = "assistant",
-                      content = content,
-                      thinking = isempty(think) ? nothing : think),
-        String(model), "", false,
+        msg, String(model), "", done,
         nothing, nothing, nothing, nothing, nothing)
+end
+
+function _with_tool_calls(resp::ChatResponse, calls::Union{Vector{OllamaToolCall},Nothing})
+    msg = resp.message
+    return ChatResponse(
+        OllamaMessage(role = msg.role, content = msg.content, thinking = msg.thinking,
+                      images = msg.images, tool_calls = calls === nothing ? nothing :
+                                               Base.copy(calls),
+                      tool_name = msg.tool_name, tool_call_id = msg.tool_call_id),
+        resp.model, resp.created_at, resp.done, resp.total_duration,
+        resp.load_duration, resp.prompt_eval_count, resp.eval_count, resp.eval_duration)
 end
 
 function FlootyStreams.chat(provider::OpenAIHTTPProvider,
@@ -287,8 +308,28 @@ function FlootyStreams.chat(provider::OpenAIHTTPProvider,
                   tools = openai_tools, kwargs...)
     if stream
         return Channel{ChatResponse}(Inf) do ch
+            pending_calls = OllamaToolCall[]
+            emitted_done = false
             for chunk in result
-                put!(ch, _ollama_response_from_openai(chunk, model))
+                resp = _ollama_response_from_openai(chunk, model)
+                if resp.message.tool_calls !== nothing
+                    append!(pending_calls, resp.message.tool_calls)
+                    if !resp.done
+                        # Defer emission to the terminal frame so each call is
+                        # delivered exactly once and finish_reason is correct.
+                        resp = _with_tool_calls(resp, nothing)
+                    end
+                elseif resp.done && !isempty(pending_calls)
+                    resp = _with_tool_calls(resp, pending_calls)
+                end
+                emitted_done |= resp.done
+                put!(ch, resp)
+            end
+            if !isempty(pending_calls) && !emitted_done
+                put!(ch, _with_tool_calls(
+                    ChatResponse(OllamaMessage(role = "assistant", content = ""),
+                                 String(model), "", true, nothing, nothing, nothing,
+                                 nothing, nothing), pending_calls))
             end
         end
     end
