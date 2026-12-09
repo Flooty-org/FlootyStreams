@@ -85,6 +85,10 @@ end
 
 function _tool_arg_value(raw::AbstractString)
     text = strip(raw)
+    # MiniCPM wraps values containing shell operators in XML CDATA sections.
+    # The client must receive the command, not the XML wrapper.
+    cdata = match(r"^<!\[CDATA\[(.*?)\]\]>$"s, text)
+    cdata === nothing || (text = String(cdata.captures[1]))
     isempty(text) && return ""
     structured = any(p -> startswith(text, p), ("{", "[", "\"")) ||
                  text in ("true", "false", "null") || occursin(r"^-?[0-9]", text)
