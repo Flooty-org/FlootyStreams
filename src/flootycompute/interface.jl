@@ -400,12 +400,21 @@ function _openai_payload(model::AbstractString, messages;
         # requests are a single request/response round-trip.
         "stream" => stream,
     )
+    client_id = nothing
     if options !== nothing
         for (k, v) in options
-            key = String(k) == "num_predict" ? "max_tokens" : String(k)
+            key = String(k)
+            key == "num_predict" && (key = "max_tokens")
+            # Client identity is transport metadata: carry it as OpenAI's
+            # standard `user` field so the remote Hub can assign a slot.
+            if key == "flooty_client_id"
+                client_id = v
+                continue
+            end
             payload[key] = v
         end
     end
+    client_id === nothing || (payload["user"] = String(client_id))
     if format !== nothing
         if format == "json"
             payload["response_format"] = Dict("type" => "json_object")
