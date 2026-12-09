@@ -315,6 +315,7 @@ function FlootyStreams.chat(provider::OpenAIHTTPProvider,
         return Channel{ChatResponse}(Inf) do ch
             pending_calls = OllamaToolCall[]
             emitted_done = false
+            try
             for chunk in result
                 resp = _ollama_response_from_openai(chunk, model)
                 if resp.message.tool_calls !== nothing
@@ -335,6 +336,9 @@ function FlootyStreams.chat(provider::OpenAIHTTPProvider,
                     ChatResponse(OllamaMessage(role = "assistant", content = ""),
                                  String(model), "", true, nothing, nothing, nothing,
                                  nothing, nothing), pending_calls))
+            end
+            finally
+                close(result)
             end
         end
     end

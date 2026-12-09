@@ -117,8 +117,14 @@ function chat(provider::OpenAIHTTPProvider, messages::Vector{OpenAIMessage},
         response = _request(provider, "POST", "/chat/completions", request;
                             stream=true, client_id)
         return Channel{ChatCompletionChunk}(Inf) do ch
-            for chunk in response
-                put!(ch, JSON.parse(JSON.json(chunk), ChatCompletionChunk))
+            try
+                for chunk in response
+                    put!(ch, JSON.parse(JSON.json(chunk), ChatCompletionChunk))
+                end
+            finally
+                # Closing the downstream channel must tear down the HTTP
+                # stream, otherwise the upstream model keeps generating.
+                close(response)
             end
         end
     else
