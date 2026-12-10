@@ -99,6 +99,7 @@ function chat(provider::OpenAIHTTPProvider, messages::Vector{OpenAIMessage},
               tool_choice::Union{String, Nothing}=nothing,
               response_format::Union{Dict{String,Any}, Nothing}=nothing,
               client_id::Union{Nothing,AbstractString}=nothing,
+              reasoning_effort::Union{Nothing,AbstractString}=nothing,
               kwargs...
 )
     request = ChatCompletionRequest(
@@ -110,7 +111,8 @@ function chat(provider::OpenAIHTTPProvider, messages::Vector{OpenAIMessage},
         max_tokens=max_tokens,
         tools=tools,
         tool_choice=tool_choice,
-        response_format=response_format
+        response_format=response_format,
+        reasoning_effort=reasoning_effort === nothing ? nothing : String(reasoning_effort)
     )
 
     if stream

@@ -303,6 +303,8 @@ function FlootyStreams.chat(provider::OpenAIHTTPProvider,
         if max_tokens !== nothing
             kwargs = merge(kwargs, (max_tokens = Int(max_tokens),))
         end
+        effort = get(options, "reasoning_effort", nothing)
+        effort === nothing || (kwargs = merge(kwargs, (reasoning_effort = String(effort),)))
     end
     if format == "json" || format isa AbstractDict
         response_format = format isa AbstractDict ? Dict{String,Any}(format) :

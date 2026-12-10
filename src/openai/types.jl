@@ -255,6 +255,7 @@ end
     tools::Union{Vector{OpenAITool}, Nothing} = nothing
     tool_choice::Union{String, Nothing} = nothing
     response_format::Union{Dict{String,Any}, Nothing} = nothing
+    reasoning_effort::Union{String, Nothing} = nothing
 end
 
 
