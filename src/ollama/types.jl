@@ -254,6 +254,7 @@ struct ChatResponse <: OllamaResponse
     model::Union{String, Nothing}
     created_at::Union{String, Nothing}
     done::Bool
+    finish_reason::Union{String, Nothing}
     total_duration::Union{Int, Nothing}
     load_duration::Union{Int, Nothing}
     prompt_eval_count::Union{Int, Nothing}
@@ -263,6 +264,12 @@ end
 
 
 FlootyAbstract.response_message(response::ChatResponse) = response.message
+
+# Compatibility: constructions without a finish_reason default to nothing.
+ChatResponse(message, model, created_at, done, total_duration, load_duration,
+             prompt_eval_count, eval_count, eval_duration) =
+    ChatResponse(message, model, created_at, done, nothing, total_duration,
+                 load_duration, prompt_eval_count, eval_count, eval_duration)
 
 @kwdef struct EmbedRequest <: OllamaRequest
     model::String = ""

@@ -229,8 +229,8 @@ function _ollama_response_from_openai(resp::ChatCompletionResponse, model::Abstr
         String(resp.model),
         "",
         true,
-        nothing,
-        nothing,
+        choice.finish_reason,
+        nothing, nothing,
         usage === nothing ? nothing : usage.prompt_tokens,
         usage === nothing ? nothing : usage.completion_tokens,
         nothing,
@@ -240,7 +240,7 @@ end
 function _ollama_response_from_openai(chunk::ChatCompletionChunk, model::AbstractString)
     isempty(chunk.choices) && return ChatResponse(
         OllamaMessage(role = "assistant", content = ""), String(model), "", false,
-        nothing, nothing, nothing, nothing, nothing)
+        nothing, nothing, nothing, nothing, nothing, nothing)
     choice = first(chunk.choices)
     delta = choice.delta
     content = (delta === nothing || delta.content === nothing) ? "" : String(delta.content)
@@ -264,7 +264,7 @@ function _ollama_response_from_openai(chunk::ChatCompletionChunk, model::Abstrac
     # required finish_reason (tool_calls when calls are present).
     done = choice.finish_reason !== nothing
     return ChatResponse(
-        msg, String(model), "", done,
+        msg, String(model), "", done, choice.finish_reason,
         nothing, nothing, nothing, nothing, nothing)
 end
 
@@ -275,7 +275,7 @@ function _with_tool_calls(resp::ChatResponse, calls::Union{Vector{OllamaToolCall
                       images = msg.images, tool_calls = calls === nothing ? nothing :
                                                Base.copy(calls),
                       tool_name = msg.tool_name, tool_call_id = msg.tool_call_id),
-        resp.model, resp.created_at, resp.done, resp.total_duration,
+        resp.model, resp.created_at, resp.done, resp.finish_reason, resp.total_duration,
         resp.load_duration, resp.prompt_eval_count, resp.eval_count, resp.eval_duration)
 end
 
