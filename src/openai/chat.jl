@@ -53,12 +53,16 @@ function _request(provider::OpenAIHTTPProvider, method::String, endpoint::String
                         # Ignore non-JSON SSE fields (event:/id:/comments).
                         (startswith(data_str, "event:") || startswith(data_str, "id:") ||
                          startswith(data_str, ":")) && continue
-                        try
-                            data = JSON.parse(data_str; dicttype = Dict{String,Any})
-                            put!(channel, data)
+                        data = try
+                            JSON.parse(data_str; dicttype = Dict{String,Any})
                         catch e
                             @debug "openai stream: skipping non-JSON line" line = data_str exception = e
+                            continue
                         end
+                        # Must stay outside the parse try: a closed channel /
+                        # cancellation here is how downstream teardown kills
+                        # this HTTP stream (and thus Hub generation).
+                        put!(channel, data)
                     end
                 end
             end
