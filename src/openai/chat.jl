@@ -28,6 +28,12 @@ function _request(provider::OpenAIHTTPProvider, method::String, endpoint::String
     try
         if stream
             return Channel(Inf) do channel
+              # Shield HTTP connection tasks (incl. pool monitors) from the
+              # caller's cancellation token: they inherit scoped values at
+              # spawn, and a cancelled monitor dies as an unhandled task
+              # error in HTTP.jl. Teardown still works via channel closure:
+              # put! below throws once downstream closes this channel.
+              Base.ScopedValues.with(Base.CANCEL_TOKEN => nothing) do
                 HTTP.open(method, url, headers=headers) do jsonstream
                     if body !== nothing
                         write(jsonstream, JSON.json(body; omit_null = true))
@@ -65,13 +71,16 @@ function _request(provider::OpenAIHTTPProvider, method::String, endpoint::String
                         put!(channel, data)
                     end
                 end
+              end
             end
         end
         
-        response = if body !== nothing
-            HTTP.request(method, url, headers, JSON.json(body; omit_null = true); readtimeout=provider.timeout)
-        else
-            HTTP.request(method, url, headers; readtimeout=provider.timeout)
+        response = Base.ScopedValues.with(Base.CANCEL_TOKEN => nothing) do
+            if body !== nothing
+                HTTP.request(method, url, headers, JSON.json(body; omit_null = true); readtimeout=provider.timeout)
+            else
+                HTTP.request(method, url, headers; readtimeout=provider.timeout)
+            end
         end
         return JSON.parse(String(response.body); dicttype = Dict{String,Any})
     catch e
