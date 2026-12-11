@@ -35,6 +35,19 @@ function _request(provider::OpenAIHTTPProvider, method::String, endpoint::String
               # put! below throws once downstream closes this channel.
               Base.ScopedValues.with(Base.CANCEL_TOKEN => nothing) do
                 HTTP.open(method, url, headers=headers) do jsonstream
+                    # Channel closure must interrupt a blocked readline:
+                    # closing the channel alone does not. The closer task
+                    # (fire-and-forget) closes the stream when downstream
+                    # tears the channel down.
+                    @async begin
+                        while isopen(channel)
+                            sleep(0.05)
+                        end
+                        try
+                            close(jsonstream)
+                        catch
+                        end
+                    end
                     if body !== nothing
                         write(jsonstream, JSON.json(body; omit_null = true))
                     end
