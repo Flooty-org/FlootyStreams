@@ -124,6 +124,8 @@ function chat(provider::OpenAIHTTPProvider, messages::Vector{OpenAIMessage},
                     Base.@cancel_check
                     put!(ch, JSON.parse(JSON.json(chunk), ChatCompletionChunk))
                 end
+            catch err
+                err isa Base.CancellationRequest || rethrow()
             finally
                 # Closing the downstream channel must tear down the HTTP
                 # stream, otherwise the upstream model keeps generating.

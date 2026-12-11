@@ -340,6 +340,8 @@ function FlootyStreams.chat(provider::OpenAIHTTPProvider,
                                  String(model), "", true, nothing, nothing, nothing,
                                  nothing, nothing), pending_calls))
             end
+            catch err
+                err isa Base.CancellationRequest || rethrow()
             finally
                 close(result)
             end
