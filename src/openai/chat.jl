@@ -28,12 +28,6 @@ function _request(provider::OpenAIHTTPProvider, method::String, endpoint::String
     try
         if stream
             return Channel(Inf) do channel
-              # Shield HTTP connection tasks (incl. pool monitors) from the
-              # caller's cancellation token: they inherit scoped values at
-              # spawn, and a cancelled monitor dies as an unhandled task
-              # error in HTTP.jl. Teardown still works via channel closure:
-              # put! below throws once downstream closes this channel.
-              Base.ScopedValues.with(Base.CANCEL_TOKEN => nothing) do
                 HTTP.open(method, url, headers=headers) do jsonstream
                     if body !== nothing
                         write(jsonstream, JSON.json(body; omit_null = true))
@@ -59,28 +53,21 @@ function _request(provider::OpenAIHTTPProvider, method::String, endpoint::String
                         # Ignore non-JSON SSE fields (event:/id:/comments).
                         (startswith(data_str, "event:") || startswith(data_str, "id:") ||
                          startswith(data_str, ":")) && continue
-                        data = try
-                            JSON.parse(data_str; dicttype = Dict{String,Any})
+                        try
+                            data = JSON.parse(data_str; dicttype = Dict{String,Any})
+                            put!(channel, data)
                         catch e
                             @debug "openai stream: skipping non-JSON line" line = data_str exception = e
-                            continue
                         end
-                        # Must stay outside the parse try: a closed channel /
-                        # cancellation here is how downstream teardown kills
-                        # this HTTP stream (and thus Hub generation).
-                        put!(channel, data)
                     end
                 end
-              end
             end
         end
         
-        response = Base.ScopedValues.with(Base.CANCEL_TOKEN => nothing) do
-            if body !== nothing
-                HTTP.request(method, url, headers, JSON.json(body; omit_null = true); readtimeout=provider.timeout)
-            else
-                HTTP.request(method, url, headers; readtimeout=provider.timeout)
-            end
+        response = if body !== nothing
+            HTTP.request(method, url, headers, JSON.json(body; omit_null = true); readtimeout=provider.timeout)
+        else
+            HTTP.request(method, url, headers; readtimeout=provider.timeout)
         end
         return JSON.parse(String(response.body); dicttype = Dict{String,Any})
     catch e
@@ -112,7 +99,6 @@ function chat(provider::OpenAIHTTPProvider, messages::Vector{OpenAIMessage},
               tool_choice::Union{String, Nothing}=nothing,
               response_format::Union{Dict{String,Any}, Nothing}=nothing,
               client_id::Union{Nothing,AbstractString}=nothing,
-              reasoning_effort::Union{Nothing,AbstractString}=nothing,
               kwargs...
 )
     request = ChatCompletionRequest(
@@ -124,8 +110,7 @@ function chat(provider::OpenAIHTTPProvider, messages::Vector{OpenAIMessage},
         max_tokens=max_tokens,
         tools=tools,
         tool_choice=tool_choice,
-        response_format=response_format,
-        reasoning_effort=reasoning_effort === nothing ? nothing : String(reasoning_effort)
+        response_format=response_format
     )
 
     if stream
@@ -137,8 +122,6 @@ function chat(provider::OpenAIHTTPProvider, messages::Vector{OpenAIMessage},
                     Base.@cancel_check
                     put!(ch, JSON.parse(JSON.json(chunk), ChatCompletionChunk))
                 end
-            catch err
-                err isa Base.CancellationRequest || rethrow()
             finally
                 # Closing the downstream channel must tear down the HTTP
                 # stream, otherwise the upstream model keeps generating.
