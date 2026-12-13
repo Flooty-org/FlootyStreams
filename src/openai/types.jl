@@ -354,11 +354,12 @@ end
     created::Int
     model::String
     choices::Vector{ChatCompletionChoice}
+    usage::Union{CompletionUsage, Nothing} = nothing
 end
 
 StructUtils.fielddefaults(::StructUtils.StructStyle, ::Type{ChatCompletionChunk}) = (
     id = "", object = "chat.completion.chunk", created = 0, model = "",
-    choices = ChatCompletionChoice[],
+    choices = ChatCompletionChoice[], usage = nothing,
 )
 
 

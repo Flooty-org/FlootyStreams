@@ -263,9 +263,13 @@ function _ollama_response_from_openai(chunk::ChatCompletionChunk, model::Abstrac
     # A terminal chunk must be marked done so the API layer can emit the
     # required finish_reason (tool_calls when calls are present).
     done = choice.finish_reason !== nothing
+    usage = chunk.usage
     return ChatResponse(
         msg, String(model), "", done, choice.finish_reason,
-        nothing, nothing, nothing, nothing, nothing)
+        nothing, nothing,
+        usage === nothing ? nothing : usage.prompt_tokens,
+        usage === nothing ? nothing : usage.completion_tokens,
+        nothing)
 end
 
 function _with_tool_calls(resp::ChatResponse, calls::Union{Vector{OllamaToolCall},Nothing})
