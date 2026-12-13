@@ -31,23 +31,41 @@ function _request(provider::OpenAIHTTPProvider, method::String, endpoint::String
               # Shield HTTP connection tasks (incl. pool monitors) from the
               # caller's cancellation token: they inherit scoped values at
               # spawn, and a cancelled monitor dies as an unhandled task
-              # error in HTTP.jl. Teardown still works via channel closure:
-              # put! below throws once downstream closes this channel.
+              # error in HTTP.jl. Teardown is driven by the closer task
+              # below (spawned outside the shield, token-aware): when the
+              # token cancels or downstream closes this channel, it closes
+              # the HTTP stream, which also interrupts a blocked readline
+              # (e.g. while the Hub is still loading a model).
+              req_token = Base.CANCEL_TOKEN[]
+              stream_ref = Ref{Any}(nothing)
+              @async begin
+                  try
+                      if req_token === nothing
+                          while isopen(channel)
+                              sleep(0.05)
+                          end
+                      else
+                          Base.ScopedValues.with(Base.CANCEL_TOKEN => req_token) do
+                              while isopen(channel)
+                                  sleep(0.05)
+                              end
+                          end
+                      end
+                  catch err
+                      err isa Base.CancellationRequest || rethrow()
+                  finally
+                      s = stream_ref[]
+                      if s !== nothing
+                          try
+                              close(s)
+                          catch
+                          end
+                      end
+                  end
+              end
               Base.ScopedValues.with(Base.CANCEL_TOKEN => nothing) do
                 HTTP.open(method, url, headers=headers) do jsonstream
-                    # Channel closure must interrupt a blocked readline:
-                    # closing the channel alone does not. The closer task
-                    # (fire-and-forget) closes the stream when downstream
-                    # tears the channel down.
-                    @async begin
-                        while isopen(channel)
-                            sleep(0.05)
-                        end
-                        try
-                            close(jsonstream)
-                        catch
-                        end
-                    end
+                    stream_ref[] = jsonstream
                     if body !== nothing
                         write(jsonstream, JSON.json(body; omit_null = true))
                     end
