@@ -65,12 +65,12 @@ function _request(provider::OpenAIHTTPProvider, method::String, endpoint::String
               end
               Base.ScopedValues.with(Base.CANCEL_TOKEN => nothing) do
                 HTTP.open(method, url, headers=headers) do jsonstream
-                    stream_ref[] = jsonstream
                     if body !== nothing
                         write(jsonstream, JSON.json(body; omit_null = true))
                     end
                     closewrite(jsonstream)
                     r = startread(jsonstream)
+                    stream_ref[] = jsonstream
                     while !eof(jsonstream)
                         line = try
                             readline(jsonstream)
