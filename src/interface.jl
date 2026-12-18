@@ -22,6 +22,35 @@ const PEER_HEALTH_TASKS = Dict{Any, Task}()
 const PEER_HEALTH_INTERVAL_S = 10.0
 const PEER_FAIL_THRESHOLD = 3
 const PEER_MISSING_TTL_S = 30.0
+const _PEER_HEALTH_INFLIGHT = Ref(false)
+
+"""
+    _spawn_peer_health_refresh!(p)
+
+Async peer-health refresh with dedupe + main-thread guard: the Rust
+`getPeerModels` FFI parks for tens of seconds when a peer is unreachable,
+and a spawned task can be scheduled onto Julia's main thread (the UI
+pump) — blocking there freezes the window. Yield off thread 1 first.
+"""
+function _spawn_peer_health_refresh!(p)
+    lock(PEER_CALL_LOCK) do
+        _PEER_HEALTH_INFLIGHT[] && return nothing
+        _PEER_HEALTH_INFLIGHT[] = true
+    end
+    Threads.@spawn try
+            while Threads.threadid() == 1
+                sleep(0.001)
+            end
+            _refresh_peer_health!(p)
+        catch err
+            @debug "[FlootyCompute] peer health refresh failed" exception = err
+        finally
+            lock(PEER_CALL_LOCK) do
+                _PEER_HEALTH_INFLIGHT[] = false
+            end
+        end
+    return nothing
+end
 
 function _peer_health(id::AbstractString)
     return lock(PEER_HEALTH_LOCK) do
@@ -251,12 +280,12 @@ function discover_peers(p::FlootyComputeProvider)
     p.nodeRunning || return NamedTuple[]
     nodes = PEER_NODES_CACHE[]
     if nodes === nothing
-        try
-            _refresh_peer_health!(p)
-        catch
-        end
-        nodes = PEER_NODES_CACHE[]
-        nodes === nothing && return NamedTuple[]
+        # NEVER refresh synchronously here: callers include UI/main-thread
+        # paths, and the Rust discovery FFI parks for tens of seconds when
+        # a peer is unreachable (measured main-thread freeze). Refresh
+        # async instead; empty until the first refresh lands.
+        _spawn_peer_health_refresh!(p)
+        return NamedTuple[]
     end
     peers = NamedTuple[]
     now = time()
