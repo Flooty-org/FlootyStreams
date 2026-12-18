@@ -15,6 +15,7 @@ const PEER_HEALTH_LOCK = ReentrantLock()
 # `flooty_get_peer_models` (the peer Hub's role tags).
 const PEER_MODEL_ROLES = Dict{String,Dict{String,Vector{String}}}()
 const PEER_CALL_LOCK = ReentrantLock()
+const PEER_HEALTH_INFLIGHT_LOCK = ReentrantLock()
 const PEER_NODES_CACHE = Ref{Union{Nothing,Dict{String,Any}}}(nothing)
 const PEER_NODES_AT = Ref(0.0)
 const PEER_HEALTH = Dict{String,Any}()
@@ -24,6 +25,21 @@ const PEER_FAIL_THRESHOLD = 3
 const PEER_MISSING_TTL_S = 30.0
 const _PEER_HEALTH_INFLIGHT = Ref(false)
 
+# Run a potentially blocking peer FFI call OFF Julia's main thread (the UI
+# pump). If already on a worker thread, run inline; if on thread 1, hand the
+# work to a spawned task that yields off thread 1 and wait for it — waiting
+# yields the event loop, so the window stays responsive.
+function _run_off_main(f::Function)
+    Threads.threadid() != 1 && return f()
+    task = Threads.@spawn begin
+        while Threads.threadid() == 1
+            sleep(0.001)
+        end
+        f()
+    end
+    return fetch(task)
+end
+
 """
     _spawn_peer_health_refresh!(p)
 
@@ -31,9 +47,11 @@ Async peer-health refresh with dedupe + main-thread guard: the Rust
 `getPeerModels` FFI parks for tens of seconds when a peer is unreachable,
 and a spawned task can be scheduled onto Julia's main thread (the UI
 pump) — blocking there freezes the window. Yield off thread 1 first.
+Dedupe uses its OWN lock so a caller (including UI threads) never waits on
+PEER_CALL_LOCK while a health FFI call is parked.
 """
 function _spawn_peer_health_refresh!(p)
-    lock(PEER_CALL_LOCK) do
+    lock(PEER_HEALTH_INFLIGHT_LOCK) do
         _PEER_HEALTH_INFLIGHT[] && return nothing
         _PEER_HEALTH_INFLIGHT[] = true
     end
@@ -41,11 +59,11 @@ function _spawn_peer_health_refresh!(p)
             while Threads.threadid() == 1
                 sleep(0.001)
             end
-            _refresh_peer_health!(p)
+            _refresh_peer_health_impl!(p)
         catch err
             @debug "[FlootyCompute] peer health refresh failed" exception = err
         finally
-            lock(PEER_CALL_LOCK) do
+            lock(PEER_HEALTH_INFLIGHT_LOCK) do
                 _PEER_HEALTH_INFLIGHT[] = false
             end
         end
@@ -79,6 +97,14 @@ function _record_peer_failure(id::AbstractString)
 end
 
 function _refresh_peer_health!(p::FlootyComputeProvider)
+    # Synchronous callers (e.g. _select_peer) may be on the UI/main thread:
+    # never park a peer FFI there.
+    Threads.threadid() == 1 ||
+        return _refresh_peer_health_impl!(p)
+    return _run_off_main(() -> _refresh_peer_health_impl!(p))
+end
+
+function _refresh_peer_health_impl!(p::FlootyComputeProvider)
     p.nodeRunning || return nothing
     nodes_json = lock(PEER_CALL_LOCK) do
         try
@@ -154,7 +180,9 @@ function _peer_health_loop!(p::FlootyComputeProvider)
         sleep(PEER_HEALTH_INTERVAL_S)
         p.nodeRunning || break
         try
-            _refresh_peer_health!(p)
+            # Route through the deduped, off-main refresh helper: never run
+            # the blocking Rust FFI directly on this (main-thread) @async loop.
+            _spawn_peer_health_refresh!(p)
         catch err
             @debug "[FlootyCompute] peer health loop failed" exception=err
         end
@@ -645,6 +673,9 @@ function _compute_chat(p::FlootyComputeProvider, model::AbstractString, messages
         ch = Channel{ChatResponse}(1024)
         Threads.@spawn begin
             try
+                while Threads.threadid() == 1
+                    sleep(0.001)
+                end
                 _produce_compute_stream!(ch, peer, remote_model, payload_json)
             finally
                 close(ch)
@@ -654,10 +685,9 @@ function _compute_chat(p::FlootyComputeProvider, model::AbstractString, messages
     end
 
     raw = try
-        task = Threads.@spawn lock(PEER_CALL_LOCK) do
+        _run_off_main(() -> lock(PEER_CALL_LOCK) do
             FlootyCompute.sendInferenceJson(peer.peer_id, payload_json)
-        end
-        fetch(task)
+        end)
     catch e
         resp = _error_response("FlootyCompute request failed: $e")
         return resp
@@ -960,9 +990,9 @@ function add_peer(p::FlootyComputeProvider, ticket::String; attempts::Int=3)
     # The verify handshake can lose a race with the peer still coming online,
     # so retry a few times before reporting success.
     for i in 1:attempts
-        ok = lock(PEER_CALL_LOCK) do
+        ok = _run_off_main(() -> lock(PEER_CALL_LOCK) do
             FlootyCompute.addPeer(ticket) == 0
-        end
+        end)
         ok && return true
         i < attempts && sleep(2)
     end
@@ -994,9 +1024,9 @@ function FlootyStreams.systemone(p::FlootyComputeProvider, model::String, state,
                          dicttype = Dict{String,Any})
     payload["__path"] = "/v1/systemone"
     raw = try
-        lock(PEER_CALL_LOCK) do
+        _run_off_main(() -> lock(PEER_CALL_LOCK) do
             FlootyCompute.sendInferenceJson(peer.peer_id, JSON.json(payload))
-        end
+        end)
     catch err
         error("FlootyCompute systemone failed: $err")
     end
@@ -1022,9 +1052,9 @@ function FlootyStreams.systemone_raw(p::FlootyComputeProvider, model::String,
     body = Dict{String,Any}(payload)
     body["model"] = remote_model
     body["__path"] = "/v1/systemone"
-    raw = lock(PEER_CALL_LOCK) do
+    raw = _run_off_main(() -> lock(PEER_CALL_LOCK) do
         FlootyCompute.sendInferenceJson(peer.peer_id, JSON.json(body))
-    end
+    end)
     return JSON.parse(raw; dicttype = Dict{String,Any})
 end
 
